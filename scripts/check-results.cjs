@@ -1,2 +1,45 @@
-const assert=require('node:assert/strict');const path=require('node:path');const {pathToFileURL}=require('node:url');const {chromium}=require('C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
-(async()=>{const browser=await chromium.launch({headless:true,channel:'chrome'});try{const page=await browser.newPage({viewport:{width:430,height:400}});const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.addInitScript(()=>{window.sent=[];window.uxpHost={postMessage:s=>window.sent.push(JSON.parse(s))};});await page.goto(pathToFileURL(path.resolve('plugin/tasks.html')).href);await page.evaluate(()=>window.dispatchEvent(new MessageEvent('message',{data:{type:'jobs',selectedJobId:'a',historyOpen:false,jobs:[{id:'a',title:'局部改图1',state:'ready',tasks:[1,2,3].map(n=>({id:String(n),state:'ready',results:[{source:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='}]}))}]}})));await page.waitForSelector('.result');assert.equal(await page.locator('.result').count(),3);const boxes=await page.locator('.result').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().top));assert.equal(new Set(boxes).size,1);await page.getByRole('button',{name:'放大查看',exact:true}).first().click();assert.equal(await page.evaluate(()=>window.sent.filter(m=>m.type==='import').length),0);assert.equal(await page.locator('#viewer').isVisible(),true);await page.click('#download-viewer');assert.equal(await page.evaluate(()=>window.sent.at(-1).type),'save');await page.click('#close-viewer');await page.locator('.result img').first().click();assert.equal(await page.evaluate(()=>window.sent.at(-1).type),'import');await page.locator('.result img').first().click({button:'right'});await page.click('#context-save');assert.equal(await page.evaluate(()=>window.sent.at(-1).type),'save');assert.deepEqual(errors,[]);console.log('Candidate grid and separate preview/import controls passed.');}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { chromium } = require('playwright');
+
+(async () => {
+ const browser = await chromium.launch({headless:true,channel:'chrome'});
+ try {
+  const page = await browser.newPage({viewport:{width:430,height:400}});
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.addInitScript(()=>{
+   window.sent=[];
+   window.uxpHost={postMessage:message=>window.sent.push(JSON.parse(message))};
+  });
+  await page.goto(pathToFileURL(path.resolve('plugin/tasks.html')).href);
+  await page.evaluate(()=>{
+   const source='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+   const tasks=['1','2','3'].map(id=>({id,results:[{source}]}));
+   window.dispatchEvent(new MessageEvent('message',{data:{type:'jobs',selectedJobId:'a',jobs:[{id:'a',tasks}]}}));
+  });
+  await page.waitForSelector('.result');
+  assert.equal(await page.locator('.result').count(),3);
+  const tops=await page.locator('.result').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().top));
+  assert.equal(new Set(tops).size,1);
+
+  await page.locator('.result img').first().click();
+  await page.getByRole('button',{name:'添加图层',exact:true}).nth(1).click();
+  await page.getByRole('button',{name:'保存原图',exact:true}).nth(2).click();
+  await page.locator('.result img').first().click({button:'right'});
+  await page.click('#context-save');
+  assert.deepEqual(await page.evaluate(()=>window.sent
+   .filter(message=>['preview','import','save'].includes(message.type))
+   .map(({type,taskId})=>({type,taskId}))),[
+   {type:'preview',taskId:'1'},
+   {type:'import',taskId:'2'},
+   {type:'save',taskId:'3'},
+   {type:'save',taskId:'1'},
+  ]);
+  assert.deepEqual(errors,[]);
+  console.log('Candidate grid and separate preview/import controls passed.');
+ } finally {
+  await browser.close();
+ }
+})().catch(error=>{console.error(error);process.exitCode=1;});

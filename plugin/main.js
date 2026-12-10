@@ -28,7 +28,7 @@ async function prepareUploads(images,frame){
 }
 let queue=null, pageName='edit', selectedJobId=null;
 async function saveCurrent(){const record=queue?.jobs.find(j=>j.id===selectedJobId);if(!record)return;record.prompt=$('prompt').value;record.model=$('model').value||record.model;record.quality=$('quality').value||'auto';record.ratio=$('output-size').value||'original';record.count=Number($('count').value)||1;if(capture&&sourceImage){await snapshot(record.captureRef);record.captureWidth=capture.bounds.width;record.captureHeight=capture.bounds.height;}queue.save();}
-async function newDraft(){await saveCurrent();if(usesFixedModels() && !MODELS.some(model=>model.id===$('model').value))renderModels();const number=Math.max(0,...queue.jobs.map(j=>j.number||0))+1,id='region-'+Date.now();queue.jobs.unshift({id,captureRef:id,title:'局部改图 '+number,number,createdAt:Date.now(),state:'draft',tasks:[],prompt:'',count:1});selectedJobId=id;capture=null;sourceImage=null;references=[];$('prompt').value='';queue.save();show('selection-gate',true);navigatePage('edit');syncInputs();status('新建改图：请读取选区。');}
+async function newDraft(){await saveCurrent();if(usesFixedModels() && !MODELS.some(model=>model.id===$('model').value))renderModels();const number=Math.max(0,...queue.jobs.map(j=>j.number||0))+1,id='region-'+Date.now();queue.jobs.unshift({id,captureRef:id,title:'局部改图 '+number,number,createdAt:Date.now(),state:'draft',tasks:[],prompt:'',count:1});selectedJobId=id;capture=null;sourceImage=null;references=[];$('prompt').value='';queue.save();navigatePage('edit');syncInputs();status('');}
 const fs = storage.localFileSystem;
 let capture = null, reference = null, busy = false, initialized = false;
 let job = null;
@@ -61,6 +61,10 @@ function qualityOptions(model){
  return [['auto','模型默认'],...sizes.map(size=>[size,size])];
 }
 function renderQualities(selected){renderDropdown('quality',qualityOptions($('model').value),selected);}
+function updateSizeSummary(){
+ const size=$('output-size').value;
+ $('size-summary').textContent='尺寸 · '+(!size || size==='original' || size==='auto'?'匹配选区':size.replace('x',' × '));
+}
 function loadConnectionModels(){
  modelList=connection.protocol==='openai'?[{id:'gpt-image-1.5',label:'GPT Image 1.5'}]:MODELS.slice();
  const fixed=usesFixedModels();
@@ -69,24 +73,42 @@ function loadConnectionModels(){
  }
  show('model-management',!fixed);
  renderModels();
- renderDropdown('output-size',connection.protocol==='openai'?[['auto','自动匹配比例 · 补边回填'],['1024x1024','1024 × 1024'],['1536x1024','1536 × 1024'],['1024x1536','1024 × 1536']]:[['original','匹配选区比例 · 补边回填'],...RATIOS.map(value=>[value,value])]);
+ renderDropdown('output-size',connection.protocol==='openai'?[['auto','匹配选区'],['1024x1024','1024 × 1024'],['1536x1024','1536 × 1024'],['1024x1536','1024 × 1536']]:[['original','匹配选区'],...RATIOS.map(value=>[value,value])]);
+ updateSizeSummary();
 }
 function connectionHint(){const openai=$('api-protocol').value==='openai';$('api-hint').textContent=openai?'需支持 POST /images/edits（同步图片编辑），Base URL 通常以 /v1 结尾。保存后生效；在下方添加你的图像模型。':'使用 LK888 的 /v1/media/generate 任务接口。保存后生效。';}
 function renderModels(){renderDropdown('model',modelList.map(({id,label})=>[id,label||id]));renderQualities();$('models-status').textContent='已保存 '+modelList.length+' 个模型。';}
 function saveModels(){localStorage.setItem(modelStorageKey(),JSON.stringify(modelList));renderModels();}
 let references = [], sourceImage = null, settingsOpen = false;
-function syncInputs(){const view=$('input-webview');if(view.postMessage)view.postMessage(JSON.stringify({type:'state',source:sourceImage?{data:sourceImage,name:capture.bounds.width+' × '+capture.bounds.height}:null,references,prompt:$('prompt').value,busy}));}
+function syncInputs(){
+ const source=sourceImage && capture?{data:sourceImage,name:capture.bounds.width+' × '+capture.bounds.height}:null;
+ const selected=queue?.jobs.find(record=>record.id===selectedJobId);
+ const isExistingTask=!!selected && selected.state!=='draft';
+ $('selection-size').textContent=source?.name||'尚未读取';
+ $('capture-selection').textContent=isExistingTask?'读取新选区':'读取选区';
+ $('refresh-selection').textContent=isExistingTask?'读取新选区':'更新选区';
+ show('selection-gate',!source,'flex');
+ show('selection-hint',!source);
+ show('refresh-selection',!!source,'inline-block');
+ const view=$('input-webview');
+ if(view.postMessage)view.postMessage(JSON.stringify({type:'state',source,references,prompt:$('prompt').value,busy}));
+}
 function archiveCompleted(){if(job && job.source && job.state!=='uncertain'){localStorage.setItem('lk888-last-result',JSON.stringify(job));job=null;saveJob();}}
 
 function show(id, visible, display = "block") { const node = $(id); node.hidden = !visible; if (node.style) node.style.display = visible ? display : "none"; }
 const $ = id => document.getElementById(id);
-function status(message, error = false) { $('status').textContent = message; $('status').className = error ? 'error' : ''; }
+function status(message, error = false) {
+ $('status').textContent=message;
+ $('status').className=error?'error':'';
+ show('status',!!message);
+}
 function saveJob() { if (job) localStorage.setItem('lk888-job', JSON.stringify(job)); else localStorage.removeItem('lk888-job'); }
 function refresh() {
-  syncHistory();
+  tasksUI();
   $('generate').disabled = busy;
-  $('generate').textContent = busy ? '正在提交 / 添加…' : '生成';
+  $('generate').textContent = '生成';
   $('quality').disabled = busy; $('count').disabled = busy; $('output-size').disabled = busy;
+  $('capture-selection').disabled=busy; $('refresh-selection').disabled=busy;
   show('pause-wait',false);
   $('model').disabled = busy; $('prompt').disabled = busy;
   $('add-reference').disabled = busy; $('clear-reference').disabled = busy;
@@ -114,7 +136,7 @@ async function download(source) {
   if (!/^https:\/\//.test(source)) throw new Error('结果地址必须使用 HTTPS。');
   let response;
   try { response = await fetch(source); } // No API credentials on image download.
-  catch (_) { throw new Error('图片已生成，但下载结果时网络失败。点击「导入结果」重试下载，不会重复生图。'); }
+  catch (_) { throw new Error('图片已生成，但下载结果时网络失败。请重试刚才的操作，不会重复生图。'); }
   if (!response.ok) throw new Error('结果下载失败，请稍后重新查询原任务。');
   const type = response.headers.get('content-type') || '';
   if (!type.startsWith('image/')) throw new Error('结果地址没有返回图片，请核对平台返回格式。');
@@ -141,13 +163,37 @@ function syncHistory(){
  const view=$('history-webview');
  if(queue && view.postMessage)view.postMessage(JSON.stringify({type:'history',selectedJobId,busy,jobs:queue.jobs.map(({id,title})=>({id,title}))}));
 }
+function generationState(record,resultCount){
+ if(!record)return '';
+ const taskError=record.tasks.find(task=>task.error)?.error;
+ const partial=resultCount?'已生成 '+resultCount+' 张。':'';
+ switch(record.state){
+  case 'submitting':return record.connection?.protocol==='openai'?'生成中…':'正在提交生成…';
+  case 'running':return partial+(taskError?'部分任务暂未完成：'+taskError:'正在后台生成，可继续新建改图。');
+  case 'uncertain':return partial+'提交状态未确认。请先到平台核对。'+(record.error?' '+record.error:'');
+  case 'failed':return partial+(resultCount?'部分任务失败。':'生成失败。')+(taskError?' '+taskError:'');
+  default:return '';
+ }
+}
 function tasksUI(){
  if(!queue)return;
  syncHistory();
- const node=$('task-webview');if(node.postMessage)node.postMessage(JSON.stringify({type:'jobs',selectedJobId,historyOpen:false,jobs:queue.jobs.map(({timing,...j})=>({...j,width:j.captureWidth,height:j.captureHeight,stateLabel:j.state==='ready'?'完成，点击图片添加图层':j.state==='uncertain'?'部分提交未确认，请到平台核对':j.state==='submitting'?'提交中':j.state==='failed'?'失败':'后台生成中'}))}));
- const selected=queue.jobs.find(j=>j.id===selectedJobId);$('panel-title').textContent=selected?.title||'局部改图';
+ const selected=queue.jobs.find(record=>record.id===selectedJobId);
+ $('panel-title').textContent=selected?.title||'局部改图';
+ const resultCount=selected?.tasks.reduce((total,task)=>total+task.results.length,0)||0;
+ const message=generationState(selected,resultCount);
+ const state=$('generation-state');
+ if(state.textContent!==message)state.textContent=message;
+ state.className=['failed','uncertain'].includes(selected?.state)?'error':'pending';
+ show('generation-state',!!message);
+ show('task-page',pageName!=='settings' && resultCount>0);
+ const node=$('task-webview');
+ if(node.postMessage){
+  const jobs=selected?[{id:selected.id,tasks:selected.tasks.map(({id,results})=>({id,results}))}]:[];
+  node.postMessage(JSON.stringify({type:'jobs',selectedJobId,busy,jobs}));
+ }
 }
-function navigatePage(page){pageName=page;show('editor',page!=='settings');show('task-page',true);show('settings',page==='settings');show('page-tabs',true,'flex');show('refresh-selection',page!=='settings','inline-block');$('settings-toggle').textContent=page==='settings'?'返回':'设置';tasksUI();}
+function navigatePage(page){pageName=page;show('editor',page!=='settings');show('settings',page==='settings');show('selection-tools',page!=='settings','flex');$('settings-toggle').textContent=page==='settings'?'返回':'设置';tasksUI();}
 async function snapshot(id){const folder=await fs.getDataFolder(),meta=await folder.createFile(id+'.json',{overwrite:true}),mask=await folder.createFile(id+'.bin',{overwrite:true});const bytes=capture.maskData.imageData;await mask.write(bytes.buffer?bytes.buffer.slice(bytes.byteOffset||0,(bytes.byteOffset||0)+bytes.byteLength):bytes,{format:storage.formats.binary});await meta.write(JSON.stringify({bounds:capture.bounds,context:capture.context,documentWidth:capture.documentWidth,documentHeight:capture.documentHeight,sourceImage,references,mask:{width:capture.maskData.width,height:capture.maskData.height,components:1,sourceBounds:capture.maskData.sourceBounds}}));}
 async function restoreCapture(id){const folder=await fs.getDataFolder(),meta=JSON.parse(await(await folder.getEntry(id+'.json')).read()),bytes=await(await folder.getEntry(id+'.bin')).read({format:storage.formats.binary});return {...meta,maskData:{...meta.mask,imageData:new Uint8Array(bytes)}};}
 async function generate(){
@@ -177,14 +223,46 @@ async function generate(){
  record.imageBounds={left:b.left-frame.left,top:b.top-frame.top,width:frame.width,height:frame.height};
  record.outputParams={...params};record.uploadWidth=uploads[0].width;record.uploadHeight=uploads[0].height;
  record.connection={...connection};
- await queue.submit(record,uploads.map(image=>image.data),params);
- selectedJobId=id;syncInputs();show('selection-gate',false);navigatePage('edit');status('已提交，上传副本已按输出比例补边并按需压缩。下方显示生成状态；点击新建改图可以继续修改其他区域。');queue.tick('submitted');
+ const previousJobId=selectedJobId;
+ selectedJobId=id;
+ status('');
+ try { await queue.submit(record,uploads.map(image=>image.data),params); }
+ catch(error){if(!queue.jobs.some(item=>item.id===id))selectedJobId=previousJobId;throw error;}
+ syncInputs();navigatePage('edit');queue.tick('submitted');
 }
-async function openHistory(id){if(selectedJobId!==id)await saveCurrent();const record=queue.jobs.find(j=>j.id===id);if(!record)return;record.closed=false;selectedJobId=id;tasksUI();try{capture=await restoreCapture(record.captureRef);}catch(_){capture=null;}sourceImage=capture?.sourceImage||null;references=capture?.references||[];if(!sourceImage && capture){try{const folder=await fs.getDataFolder(),meta=JSON.parse(await(await folder.getEntry('selection.json')).read());if(meta.context.documentId===capture.context.documentId && JSON.stringify(meta.bounds)===JSON.stringify(capture.bounds))sourceImage=meta.sourceImage;}catch(_){}}$('prompt').value=record.prompt;$('model').value=usesFixedModels() && !MODELS.some(model=>model.id===record.model)?'':record.model;renderQualities(record.quality||'auto');$('output-size').value=record.ratio||'original';$('count').value=String(record.count||1);show('selection-gate',false);navigatePage('edit');syncInputs();const message=sourceImage?'已恢复当时的输入。结果完成后点击图片添加图层。':'旧记录未保存输入缩略图；提示词和结果已恢复。';status(message+(!$('model').value && usesFixedModels()?' 再次生成前请选择模型。':''));}
+async function openHistory(id){
+ if(selectedJobId!==id)await saveCurrent();
+ const record=queue.jobs.find(job=>job.id===id);
+ if(!record)return;
+ record.closed=false;
+ selectedJobId=id;
+ tasksUI();
+ try{capture=await restoreCapture(record.captureRef);}catch(_){capture=null;}
+ sourceImage=capture?.sourceImage||null;
+ references=capture?.references||[];
+ if(!sourceImage && capture){
+  try{
+   const folder=await fs.getDataFolder(),meta=JSON.parse(await(await folder.getEntry('selection.json')).read());
+   if(meta.context.documentId===capture.context.documentId && JSON.stringify(meta.bounds)===JSON.stringify(capture.bounds))sourceImage=meta.sourceImage;
+  }catch(_){}
+ }
+ $('prompt').value=record.prompt;
+ $('model').value=usesFixedModels() && !MODELS.some(model=>model.id===record.model)?'':record.model;
+ renderQualities(record.quality||'auto');
+ $('output-size').value=record.ratio||'original';
+ updateSizeSummary();
+ $('count').value=String(record.count||1);
+ navigatePage('edit');
+ syncInputs();
+ const message=!sourceImage && record.tasks.length?'旧记录未保存输入缩略图。提示词和结果已恢复。':'';
+ const modelHint=!$('model').value && usesFixedModels()?'再次生成前请选择模型。':'';
+ status([message,modelHint].filter(Boolean).join(' '));
+}
 async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data.jobId),task=record?.tasks.find(t=>t.id===data.taskId),result=task?.results[data.index];if(!result)throw new Error('结果不存在。');
+ if(data.type==='preview')status('正在打开原图预览…');
  const {buffer,ext}=await download(result.source);
- if(data.type==='preview'){const folder=await fs.getTemporaryFolder(),file=await folder.createFile('preview-'+task.id+'-'+data.index+'.'+ext,{overwrite:true});await file.write(buffer,{format:storage.formats.binary});const error=await shell.openPath(file.nativePath);if(error)throw new Error(error);status('已在系统图片查看器打开原尺寸结果。');return;}
- if(data.type==='save'){const file=await fs.getFileForSaving('AI-'+task.id+'-'+(data.index+1)+'.'+ext,{types:[ext]});if(file)await file.write(buffer,{format:storage.formats.binary});status('已保存模型返回的原始文件，没有重新压缩。');return;}
+ if(data.type==='preview'){const folder=await fs.getTemporaryFolder(),file=await folder.createFile('preview-'+task.id+'-'+data.index+'.'+ext,{overwrite:true});await file.write(buffer,{format:storage.formats.binary});const error=await shell.openPath(file.nativePath);if(error)throw new Error(error);status('');return;}
+ if(data.type==='save'){const file=await fs.getFileForSaving('AI-'+task.id+'-'+(data.index+1)+'.'+ext,{types:[ext]});if(file){await file.write(buffer,{format:storage.formats.binary});status('已保存原图。');}return;}
  const region=await restoreCapture(record.captureRef),doc=app.activeDocument;
  if(!doc || doc.id!==region.context.documentId || doc.name!==region.context.documentName)throw new Error('请切回任务对应的原文档，再点击结果图片。');
  if(doc.width!==region.documentWidth || doc.height!==region.documentHeight)throw new Error('原画布尺寸已改变，请保存原图后手动导入。');
@@ -220,32 +298,43 @@ async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data
  else status('已按任务坐标添加图层。对应结构不足，无法确认对齐，可在 Photoshop 中微调。');
 }
 async function readSelection() {
-  if(queue && (!selectedJobId || queue.jobs.find(j=>j.id===selectedJobId)?.tasks.length)) await newDraft();
-
-  if (!app.activeDocument || !app.activeDocument.selection || !app.activeDocument.selection.bounds) throw new Error('请先在 PS 用框选或套索圈出区域。');
-  const documentWidth = app.activeDocument.width, documentHeight = app.activeDocument.height;
-  if (capture && capture.imageData && capture.imageData.imageData) capture.imageData.imageData.dispose();
-  capture = await ps.captureSelection('copyMerged', false, false, {tight:true,padding:8});
-  capture.documentWidth = documentWidth; capture.documentHeight = documentHeight;
-  const imageData = capture.imageData.imageData;
-  const actualBounds = capture.imageData.sourceBounds;
-  if (!imageData || imageData.width !== capture.bounds.width || imageData.height !== capture.bounds.height || (actualBounds && (actualBounds.left !== capture.bounds.left || actualBounds.top !== capture.bounds.top))) throw new Error('选区包含空白边界，暂时无法准确对齐。请换用图片内部的选区。');
-  const pixels=await imageData.getData({chunky:true});
-  const encoded=pngRGBA(imageData.width,imageData.height,pixels,imageData.components);
-  const image='data:image/png;base64,'+fileUtils.arrayBufferToBase64(encoded);
-  $('preview').src = image; show('preview-box',true);
-  sourceImage = image;
-  if (fs.getDataFolder) {
-    const folder = await fs.getDataFolder();
-    const meta = await folder.createFile('selection.json', {overwrite:true});
-    const mask = await folder.createFile('selection-mask.bin', {overwrite:true});
-    const bytes = capture.maskData.imageData;
-    await mask.write(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset || 0, (bytes.byteOffset || 0) + bytes.byteLength) : bytes, {format:storage.formats.binary});
-    await meta.write(JSON.stringify({bounds:capture.bounds,context:capture.context,documentWidth,documentHeight,sourceImage,mask:{width:capture.maskData.width,height:capture.maskData.height,components:1,sourceBounds:capture.maskData.sourceBounds}}));
+  const doc=app.activeDocument;
+  if(!doc?.selection?.bounds)throw new Error('请先在 PS 用框选或套索圈出区域。');
+  const {width:documentWidth,height:documentHeight}=doc;
+  const previousImageData=capture?.imageData?.imageData;
+  const nextCapture=await ps.captureSelection('copyMerged',false,false,{tight:true,padding:8});
+  const {bounds,maskData}=nextCapture;
+  const imageData=nextCapture.imageData.imageData;
+  const actualBounds=nextCapture.imageData.sourceBounds;
+  let image;
+  try{
+    if(!imageData || imageData.width!==bounds.width || imageData.height!==bounds.height ||
+       (actualBounds && (actualBounds.left!==bounds.left || actualBounds.top!==bounds.top))){
+      throw new Error('选区包含空白边界，暂时无法准确对齐。请换用图片内部的选区。');
+    }
+    const pixels=await imageData.getData({chunky:true});
+    const encoded=pngRGBA(imageData.width,imageData.height,pixels,imageData.components);
+    image='data:image/png;base64,'+fileUtils.arrayBufferToBase64(encoded);
+    if(queue && queue.jobs.find(job=>job.id===selectedJobId)?.state!=='draft')await newDraft();
+    if(fs.getDataFolder){
+      const folder=await fs.getDataFolder();
+      const meta=await folder.createFile('selection.json',{overwrite:true});
+      const mask=await folder.createFile('selection-mask.bin',{overwrite:true});
+      const bytes=maskData.imageData;
+      await mask.write(bytes.buffer?bytes.buffer.slice(bytes.byteOffset||0,(bytes.byteOffset||0)+bytes.byteLength):bytes,{format:storage.formats.binary});
+      await meta.write(JSON.stringify({bounds,context:nextCapture.context,documentWidth,documentHeight,sourceImage:image,
+        mask:{width:maskData.width,height:maskData.height,components:1,sourceBounds:maskData.sourceBounds}}));
+    }
+  }catch(error){
+    imageData?.dispose();
+    throw error;
   }
-  show('selection-gate', false);
-  $('selection-size').textContent = imageData.width + ' × ' + imageData.height;
-  status('已读取选区。添加参考图、填写修改要求后生成。');
+  if(previousImageData!==imageData)previousImageData?.dispose();
+  capture={...nextCapture,documentWidth,documentHeight};
+  sourceImage=image;
+  $('preview').src=image;
+  show('preview-box',true);
+  status('');
   syncInputs();
 }
 async function addFiles(files) {
@@ -304,7 +393,23 @@ async function init() {
   });
   historyView.addEventListener('loaderror',()=>status('历史记录选择器加载失败，请重新打开面板。',true));
   const taskView=$('task-webview'),taskTarget=typeof window!=='undefined'?window:taskView;
-  taskTarget.addEventListener('message',event=>{if(event.source && event.source!==taskView)return;let data=event.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}if(!data)return;if(data.type==='tasksReady'){console.log('LK888 history input ready');tasksUI();return;}if(data.type==='taskHeight'){if(taskView.style)taskView.style.height=Math.max(80,Math.min(500,Number(data.height)||200))+'px';return;}if(data.type==='openJob'){withBusy(()=>openHistory(data.jobId));return;}if(data.type==='deleteJob'){withBusy(async()=>{const record=queue.jobs.find(j=>j.id===data.jobId);queue.jobs=queue.jobs.filter(j=>j.id!==data.jobId);if(selectedJobId===data.jobId)selectedJobId=null;queue.save();if(record?.captureRef && /^(region|legacy)-/.test(record.captureRef)){const folder=await fs.getDataFolder();for(const ext of ['.json','.bin'])try{await(await folder.getEntry(record.captureRef+ext)).delete();}catch(_){}}status('已删除本机历史记录。已提交的平台任务不会因此取消。');});return;}if(data.type==='dimensions'){const result=queue.jobs.find(j=>j.id===data.jobId)?.tasks.find(t=>t.id===data.taskId)?.results[data.index];if(result && (result.width!==data.width || result.height!==data.height)){result.width=data.width;result.height=data.height;localStorage.setItem('lk888-jobs',JSON.stringify(queue.jobs));}return;}if(data.type==='query'){const record=queue.jobs.find(j=>j.id===data.jobId);if(record)record.tasks.filter(t=>t.state==='running').forEach(t=>queue.query(record,t));return;}if(['import','save','preview'].includes(data.type))withBusy(()=>candidateAction(data));});
+  taskTarget.addEventListener('message',event=>{
+   if(event.source && event.source!==taskView)return;
+   let data=event.data;
+   try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}
+   if(!data)return;
+   if(data.type==='tasksReady'){tasksUI();return;}
+   if(data.type==='taskHeight'){
+    if(taskView.style)taskView.style.height=Math.max(80,Math.min(900,Math.ceil(Number(data.height)||240)))+'px';
+    return;
+   }
+   if(data.type==='openJob'){withBusy(()=>openHistory(data.jobId));return;}
+   if(data.type==='deleteJob'){withBusy(async()=>{const record=queue.jobs.find(j=>j.id===data.jobId);queue.jobs=queue.jobs.filter(j=>j.id!==data.jobId);if(selectedJobId===data.jobId)selectedJobId=null;queue.save();if(record?.captureRef && /^(region|legacy)-/.test(record.captureRef)){const folder=await fs.getDataFolder();for(const ext of ['.json','.bin'])try{await(await folder.getEntry(record.captureRef+ext)).delete();}catch(_){}}status('已删除本机历史记录。已提交的平台任务不会因此取消。');});return;}
+   if(data.type==='dimensions'){const result=queue.jobs.find(j=>j.id===data.jobId)?.tasks.find(t=>t.id===data.taskId)?.results[data.index];if(result && (result.width!==data.width || result.height!==data.height)){result.width=data.width;result.height=data.height;localStorage.setItem('lk888-jobs',JSON.stringify(queue.jobs));}return;}
+   if(data.type==='query'){const record=queue.jobs.find(j=>j.id===data.jobId);if(record)record.tasks.filter(t=>t.state==='running').forEach(t=>queue.query(record,t));return;}
+   if(['import','save','preview'].includes(data.type) && data.jobId===selectedJobId)withBusy(()=>candidateAction(data));
+  });
+  taskView.addEventListener('loaderror',()=>status('结果区加载失败，请重新打开面板。',true));
   if(typeof setInterval!=='undefined')setInterval(()=>queue.tick(),POLL_INTERVAL_MS);
   queue.jobs.forEach((j,i)=>{j.number ||= queue.jobs.length-i;j.title ||= '局部改图 '+j.number;});
   queue.tick('startup');settingsPage(false);if(queue.jobs.length)await openHistory(queue.jobs[0].id);
@@ -340,7 +445,7 @@ async function init() {
       return;
     }
     if(data.type==='ready'){console.log('LK888 local image input ready');syncInputs();return;}
-    if(data.type==='height'){if(inputView.style)inputView.style.height=Math.max(230,Math.min(450,Number(data.height)||270))+'px';return;}
+    if(data.type==='height'){if(inputView.style)inputView.style.height=Math.max(110,Math.min(350,Math.ceil(Number(data.height)||170)))+'px';return;}
     if(data.type==='prompt'){if(typeof data.value==='string'){$('prompt').value=data.value.slice(0,20000);localStorage.setItem('lk888-prompt',$('prompt').value);}return;}
     if(data.type!=='addReferences' && data.type!=='removeReference')return;
     return withBusy(async()=>{
@@ -365,7 +470,18 @@ async function init() {
   $('test-key').addEventListener('click', () => withBusy(async () => { await (await client()).balance(); status('已保存连接的鉴权请求成功，图片编辑能力需以生成结果为准。'); }));
   $('prompt').addEventListener('input', () => localStorage.setItem('lk888-prompt', $('prompt').value));
   $('model').addEventListener('change', () => renderQualities());
-  $('generate').addEventListener('click', () => withBusy(generate));
+  $('output-size').addEventListener('change',updateSizeSummary);
+  $('size-toggle').addEventListener('click',()=>{
+    const toggle=$('size-toggle');
+    const expanded=toggle.getAttribute('aria-expanded')!=='true';
+    toggle.setAttribute('aria-expanded',String(expanded));
+    toggle.textContent=expanded?'收起':'调整尺寸';
+    show('size-options',expanded);
+  });
+  $('generate').addEventListener('click', () => withBusy(async()=>{
+    $('generate').textContent='正在准备…';
+    await generate();
+  }));
   $('resume').addEventListener('click', () => withBusy(async () => { if (job.source) { if (capture && !job.imported) await importImage(); else status('结果已保留。点击保存结果下载图片。'); return; } await queue.tick('manual'); }));
   $('import-result').addEventListener('click', () => withBusy(importImage));
   $('save-result').addEventListener('click', () => withBusy(async () => {
@@ -385,8 +501,8 @@ async function init() {
   $('dropzone').addEventListener('dragover',event=>{event.preventDefault();});
   $('dropzone').addEventListener('drop',event=>{event.preventDefault();const files=event.dataTransfer && event.dataTransfer.uxpEntries;if(files && files.length)withBusy(()=>addFiles(Array.from(files)));else status('当前 PS 未提供拖入文件，请点击添加图片。',true);});
   if(action && action.addNotificationListener) action.addNotificationListener(['set','select','deselect'],()=>{
-    if(busy)return;
-    try { if(app.activeDocument && app.activeDocument.selection.bounds){show('selection-gate',true);$('selection-hint').textContent='检测到选区，是否进行局部改图？';} }catch(_){}
+    if(busy || sourceImage)return;
+    try { $('selection-hint').textContent=app.activeDocument?.selection.bounds?'已检测到选区，可以读取。':'在 Photoshop 中用框选或套索圈出要修改的区域。'; }catch(_){}
   }).catch(()=>{});
   if (job) status(job.imported ? '上次结果已导入，可以继续生成。' : job.taskId ? '存在未结束任务：' + job.taskId + '。请查询原任务。' : '上次提交状态不确定，请先到平台确认任务。');
   refresh();
