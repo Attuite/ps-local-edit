@@ -2,7 +2,7 @@ const { app, imaging, constants, action } = require('photoshop');
 const { storage, shell } = require('uxp');
 const ps = require('./modules/ps');
 const fileUtils = require('./modules/fs');
-const { MODELS, MediaClient, imageSources, unwrap, DEFAULT_CONNECTION, normalizeConnection, connectionKey } = require('./api');
+const { MODELS, NANO_BANANA_3, MediaClient, imageSources, unwrap, DEFAULT_CONNECTION, normalizeConnection, connectionKey } = require('./api');
 const { TaskQueue, POLL_INTERVAL_MS }=require('./task-queue');
 const { pngRGBA }=require('./png');
 const {MAX_UPLOAD_BYTES,MAX_REFERENCE_BYTES,imageBytes}=require('./upload-image');
@@ -36,7 +36,31 @@ let pauseRequested=false, modelList=MODELS.slice(), connection={...DEFAULT_CONNE
 function modelStorageKey(){return connectionKey(connection)==='lk888-key'?'lk888-models':'models:'+connectionKey(connection);}
 function hiddenModelsKey(){return connectionKey(connection)==='lk888-key'?'lk888-hidden-models':'hidden-models:'+connectionKey(connection);}
 function usesFixedModels(){return connectionKey(connection)==='lk888-key';}
-function renderDropdown(id,items){const node=$(id),selected=node.value;if(!document.createElement)return;node.innerHTML='';const menu=document.createElement('sp-menu');menu.setAttribute('slot','options');items.forEach(([value,label])=>{const item=document.createElement('sp-menu-item');item.setAttribute('value',value);item.textContent=label;if(value===selected)item.setAttribute('selected','');menu.appendChild(item);});node.appendChild(menu);node.value=items.some(item=>item[0]===selected)?selected:items[0][0];}
+function renderDropdown(id,items,selected=$(id).value){
+ const node=$(id);
+ if(!items.some(([value])=>value===selected))selected=items[0][0];
+ if(document.createElement){
+  const menu=document.createElement('sp-menu');
+  menu.setAttribute('slot','options');
+  for(const [value,label] of items){
+   const item=document.createElement('sp-menu-item');
+   item.setAttribute('value',value);
+   item.textContent=label;
+   if(value===selected)item.setAttribute('selected','');
+   menu.appendChild(item);
+  }
+  node.innerHTML='';
+  node.appendChild(menu);
+ }
+ node.value=selected;
+}
+function qualityOptions(model){
+ if(connection.protocol==='openai')return [['auto','模型默认'],['low','低'],['medium','中'],['high','高']];
+ const sizes=['1K','2K','4K'];
+ if(model===NANO_BANANA_3)sizes.push('8K');
+ return [['auto','模型默认'],...sizes.map(size=>[size,size])];
+}
+function renderQualities(selected){renderDropdown('quality',qualityOptions($('model').value),selected);}
 function loadConnectionModels(){
  modelList=connection.protocol==='openai'?[{id:'gpt-image-1.5',label:'GPT Image 1.5'}]:MODELS.slice();
  const fixed=usesFixedModels();
@@ -45,11 +69,10 @@ function loadConnectionModels(){
  }
  show('model-management',!fixed);
  renderModels();
- renderDropdown('quality',connection.protocol==='openai'?[['auto','模型默认'],['low','低'],['medium','中'],['high','高']]:[['auto','模型默认'],['1K','1K'],['2K','2K'],['4K','4K']]);
  renderDropdown('output-size',connection.protocol==='openai'?[['auto','自动匹配比例 · 补边回填'],['1024x1024','1024 × 1024'],['1536x1024','1536 × 1024'],['1024x1536','1024 × 1536']]:[['original','匹配选区比例 · 补边回填'],...RATIOS.map(value=>[value,value])]);
 }
 function connectionHint(){const openai=$('api-protocol').value==='openai';$('api-hint').textContent=openai?'需支持 POST /images/edits（同步图片编辑），Base URL 通常以 /v1 结尾。保存后生效；在下方添加你的图像模型。':'使用 LK888 的 /v1/media/generate 任务接口。保存后生效。';}
-function renderModels(){const node=$('model');if(!document.createElement)return;const selected=node.value;node.innerHTML='';const menu=document.createElement('sp-menu');menu.setAttribute('slot','options');modelList.forEach(model=>{const item=document.createElement('sp-menu-item');item.setAttribute('value',model.id);item.textContent=model.label || model.id;if(model.id===selected)item.setAttribute('selected','');menu.appendChild(item);});node.appendChild(menu);node.value=modelList.some(m=>m.id===selected)?selected:(modelList[0]||{}).id;$('models-status').textContent='已保存 '+modelList.length+' 个模型。';}
+function renderModels(){renderDropdown('model',modelList.map(({id,label})=>[id,label||id]));renderQualities();$('models-status').textContent='已保存 '+modelList.length+' 个模型。';}
 function saveModels(){localStorage.setItem(modelStorageKey(),JSON.stringify(modelList));renderModels();}
 let references = [], sourceImage = null, settingsOpen = false;
 function syncInputs(){const view=$('input-webview');if(view.postMessage)view.postMessage(JSON.stringify({type:'state',source:sourceImage?{data:sourceImage,name:capture.bounds.width+' × '+capture.bounds.height}:null,references,prompt:$('prompt').value,busy}));}
@@ -135,15 +158,16 @@ async function generate(){
  const model=$('model').value || (!fixed && modelList[0]?.id);
  if(!model || (fixed && !MODELS.some(item=>item.id===model)))throw new Error('请从下拉框选择当前可用的模型。');
  const params={},quality=$('quality').value||'auto',ratio=$('output-size').value||(connection.protocol==='openai'?'auto':'original');
+ if(!qualityOptions(model).some(([value])=>value===quality))throw new Error('此模型不支持所选清晰度，请重新选择。');
  if(connection.protocol==='openai'){
-  if(!['auto','low','medium','high'].includes(quality)||!['auto','1024x1024','1536x1024','1024x1536'].includes(ratio))throw new Error('此历史记录使用其他接口参数，请重新选择清晰度和尺寸。');
+  if(!['auto','1024x1024','1536x1024','1024x1536'].includes(ratio))throw new Error('此历史记录使用其他接口参数，请重新选择尺寸。');
   params.quality=quality;
  }else{
-  if(!['auto','1K','2K','4K'].includes(quality)||!['original',...RATIOS].includes(ratio))throw new Error('此历史记录使用其他接口参数，请重新选择清晰度和尺寸。');
+  if(!['original',...RATIOS].includes(ratio))throw new Error('此历史记录使用其他接口参数，请重新选择尺寸。');
   if(quality!=='auto')params.image_size=quality;
  }
  const existing=queue.jobs.find(j=>j.id===selectedJobId);const id=existing?.state==='draft'?existing.id:'region-'+Date.now(),region=capture.context.originalBounds,b=capture.bounds;
- const frame=generationFrame(b.width,b.height,connection.protocol,model,ratio);
+ const frame=generationFrame(b.width,b.height,connection.protocol,model,ratio,quality);
  Object.assign(params,frame.params);
  const originals=[sourceImage,...references.map(r=>r.data)],uploads=await prepareUploads(originals,frame);
  const scale=uploads[0].width/frame.width;
@@ -156,7 +180,7 @@ async function generate(){
  await queue.submit(record,uploads.map(image=>image.data),params);
  selectedJobId=id;syncInputs();show('selection-gate',false);navigatePage('edit');status('已提交，上传副本已按输出比例补边并按需压缩。下方显示生成状态；点击新建改图可以继续修改其他区域。');queue.tick('submitted');
 }
-async function openHistory(id){if(selectedJobId!==id)await saveCurrent();const record=queue.jobs.find(j=>j.id===id);if(!record)return;record.closed=false;selectedJobId=id;tasksUI();try{capture=await restoreCapture(record.captureRef);}catch(_){capture=null;}sourceImage=capture?.sourceImage||null;references=capture?.references||[];if(!sourceImage && capture){try{const folder=await fs.getDataFolder(),meta=JSON.parse(await(await folder.getEntry('selection.json')).read());if(meta.context.documentId===capture.context.documentId && JSON.stringify(meta.bounds)===JSON.stringify(capture.bounds))sourceImage=meta.sourceImage;}catch(_){}}$('prompt').value=record.prompt;$('model').value=usesFixedModels() && !MODELS.some(model=>model.id===record.model)?'':record.model;$('quality').value=record.quality||'auto';$('output-size').value=record.ratio||'original';$('count').value=String(record.count||1);show('selection-gate',false);navigatePage('edit');syncInputs();const message=sourceImage?'已恢复当时的输入。结果完成后点击图片添加图层。':'旧记录未保存输入缩略图；提示词和结果已恢复。';status(message+(!$('model').value && usesFixedModels()?' 再次生成前请选择模型。':''));}
+async function openHistory(id){if(selectedJobId!==id)await saveCurrent();const record=queue.jobs.find(j=>j.id===id);if(!record)return;record.closed=false;selectedJobId=id;tasksUI();try{capture=await restoreCapture(record.captureRef);}catch(_){capture=null;}sourceImage=capture?.sourceImage||null;references=capture?.references||[];if(!sourceImage && capture){try{const folder=await fs.getDataFolder(),meta=JSON.parse(await(await folder.getEntry('selection.json')).read());if(meta.context.documentId===capture.context.documentId && JSON.stringify(meta.bounds)===JSON.stringify(capture.bounds))sourceImage=meta.sourceImage;}catch(_){}}$('prompt').value=record.prompt;$('model').value=usesFixedModels() && !MODELS.some(model=>model.id===record.model)?'':record.model;renderQualities(record.quality||'auto');$('output-size').value=record.ratio||'original';$('count').value=String(record.count||1);show('selection-gate',false);navigatePage('edit');syncInputs();const message=sourceImage?'已恢复当时的输入。结果完成后点击图片添加图层。':'旧记录未保存输入缩略图；提示词和结果已恢复。';status(message+(!$('model').value && usesFixedModels()?' 再次生成前请选择模型。':''));}
 async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data.jobId),task=record?.tasks.find(t=>t.id===data.taskId),result=task?.results[data.index];if(!result)throw new Error('结果不存在。');
  const {buffer,ext}=await download(result.source);
  if(data.type==='preview'){const folder=await fs.getTemporaryFolder(),file=await folder.createFile('preview-'+task.id+'-'+data.index+'.'+ext,{overwrite:true});await file.write(buffer,{format:storage.formats.binary});const error=await shell.openPath(file.nativePath);if(error)throw new Error(error);status('已在系统图片查看器打开原尺寸结果。');return;}
@@ -340,6 +364,7 @@ async function init() {
   }));
   $('test-key').addEventListener('click', () => withBusy(async () => { await (await client()).balance(); status('已保存连接的鉴权请求成功，图片编辑能力需以生成结果为准。'); }));
   $('prompt').addEventListener('input', () => localStorage.setItem('lk888-prompt', $('prompt').value));
+  $('model').addEventListener('change', () => renderQualities());
   $('generate').addEventListener('click', () => withBusy(generate));
   $('resume').addEventListener('click', () => withBusy(async () => { if (job.source) { if (capture && !job.imported) await importImage(); else status('结果已保留。点击保存结果下载图片。'); return; } await queue.tick('manual'); }));
   $('import-result').addEventListener('click', () => withBusy(importImage));

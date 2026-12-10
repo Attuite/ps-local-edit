@@ -2,8 +2,10 @@
  * Protocol reference: Corkery520/ComfyUI-MengBaoAI/api/image_client.py.
  * No API keys, prompts or image payloads are logged.
  */
+const NANO_BANANA_3 = 'banana-3';
 const MODELS = [
   { id: 'tt-image-2.5', label: 'GPT Image 2.5' },
+  { id: NANO_BANANA_3, label: 'Nano Banana 3' },
   { id: 'banana-2.1', label: 'Nano Banana 2.1' },
   { id: 'banana-pro', label: 'Nano Banana Pro' }
 ];
@@ -110,7 +112,7 @@ class MediaClient {
       if (!results.length) throw new Error('接口没有返回图片。此模式需要同步返回 data[].b64_json 或 data[].url，不能使用聊天、Responses 或异步任务接口。请先核对平台记录，勿重复生成。');
       return { results };
     }
-    if (model === 'banana-2.1') {
+    if (model === 'banana-2.1' || model === NANO_BANANA_3) {
       const { aspect_ratio = 'auto', image_size = '1K', ...rest } = params;
       params = { ...rest, aspectRatio: aspect_ratio, imageSize: image_size };
     }
@@ -128,4 +130,4 @@ class MediaClient {
     return items.map(item => typeof item === 'string' ? {id:item,label:item} : {id:item.id || item.name,label:item.name || item.id}).filter(item => typeof item.id === 'string' && item.id.trim());
   }
 }
-module.exports = { MODELS, MediaClient, imageSources, unwrap, DEFAULT_CONNECTION, normalizeConnection, connectionKey };
+module.exports = { MODELS, NANO_BANANA_3, MediaClient, imageSources, unwrap, DEFAULT_CONNECTION, normalizeConnection, connectionKey };

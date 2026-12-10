@@ -1,3 +1,5 @@
+const {NANO_BANANA_3} = require('./api');
+
 const RATIOS = ['1:1', '3:2', '2:3', '4:3', '3:4', '5:4', '4:5', '16:9', '9:16'];
 // Gemini's named ratios use rounded pixel grids, not exact mathematical ratios.
 // https://ai.google.dev/gemini-api/docs/image-generation#aspect_ratios_and_image_size
@@ -8,11 +10,17 @@ function positiveDimensions(width, height) {
  if (![width, height].every(value => Number.isFinite(value) && value > 0)) throw new Error('图片尺寸无效。');
 }
 
-function generationFrame(width, height, protocol, model, selected) {
+function generationFrame(width, height, protocol, model, selected, quality = 'auto') {
  positiveDimensions(width, height);
+ // Banana 3's 5:4 and 4:5 grids differ between 1K and the higher tiers.
+ const banana3Pixels = ['auto', '1K'].includes(quality) ? [1120, 895] : [2272, 1817];
+ const banana3Ratios = {'5:4': banana3Pixels, '4:5': [banana3Pixels[1], banana3Pixels[0]]};
  const options = protocol === 'openai'
   ? OPENAI_SIZES.map(value => ({value, pixels:value.split('x').map(Number)}))
-  : RATIOS.map((value, index) => ({value, pixels:/^banana-(2(?:\.1)?|pro)$/.test(model) ? BANANA_PIXELS[index] : value.split(':').map(Number)}));
+  : RATIOS.map((value, index) => {
+    const pixels = model === NANO_BANANA_3 ? banana3Ratios[value] : /^banana-(2(?:\.1)?|pro)$/.test(model) ? BANANA_PIXELS[index] : null;
+    return {value, pixels: pixels || value.split(':').map(Number)};
+   });
  let option;
  if (selected === 'original' || selected === 'auto') {
   const distance = item => Math.abs(Math.log(width * item.pixels[1] / (height * item.pixels[0])));
