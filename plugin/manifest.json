@@ -2,8 +2,18 @@
   "manifestVersion": 5,
   "id": "com.local.lk888.psedit",
   "name": "局部改图",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "main": "index.html",
+  "icons": [
+    {
+      "width": 24,
+      "height": 24,
+      "path": "icons/plugin.png",
+      "scale": [1, 2],
+      "theme": ["all"],
+      "species": ["pluginList"]
+    }
+  ],
   "host": {
     "app": "PS",
     "minVersion": "25.1.0",
@@ -18,6 +28,16 @@
       "label": {
         "default": "局部改图"
       },
+      "icons": [
+        {
+          "width": 23,
+          "height": 23,
+          "path": "icons/panel.png",
+          "scale": [1, 2],
+          "theme": ["all"],
+          "species": ["generic"]
+        }
+      ],
       "minimumSize": {
         "width": 280,
         "height": 420
@@ -47,6 +67,9 @@
       "allowLocalRendering": "yes",
       "domains": [],
       "enableMessageBridge": "localAndRemote"
+    },
+    "launchProcess": {
+      "extensions": [".ccx"]
     }
   }
 }

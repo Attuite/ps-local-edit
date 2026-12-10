@@ -2,6 +2,8 @@
 
 Photoshop 内的简洁 UXP 面板，使用 PS 原生选区完成局部修改。本 Fork 由 Attuite 维护，保留 LK888 任务接口，并加入自定义 OpenAI 兼容图片编辑 API。
 
+0.1.12 在「设置」中加入「更新」。插件读取 GitHub 上最新的正式 Release，下载并核对安装包后交给 Adobe 安装器。
+
 0.1.11 清晰度改用直接点选的档位按钮，当前档位显示在「清晰度」后。点击候选图会按原选区位置直接回填为独立图层。
 
 0.1.10 重排窄侧栏的选区、参考图、提示词和模型参数。尺寸默认显示当前值，按需展开。生成按钮下方显示提交、后台生成和失败状态。
@@ -60,7 +62,7 @@ OpenAI 模式的尺寸是模型输出尺寸，输入副本补边至对应比例�
 
 需要 Photoshop 25.1 或更新版本。上游作者报告 Photoshop 27.6 已加载并完成实际生成与图层回填；该报告不代表本 Fork 的验证结果。不同宿主和模型仍需自行验证。
 
-1. 尝试双击 `dist/局部改图-Attuite-0.1.11.ccx` 使用 Creative Cloud 安装。
+1. 从 [GitHub Releases](https://github.com/Attuite/ps-local-edit/releases/latest) 下载 `ps-local-edit.ccx`，双击后用 Creative Cloud 安装。维护者也可从本机 `dist` 目录安装。
 2. 若本地 CCX 无法安装，通过 Adobe UXP Developer Tool 添加 `plugin/manifest.json`，点击 Load。
    若已安装 Adobe 官方 UXP CLI，也可运行 `./scripts/load-local.ps1`，或使用 `-UxpCommand` 指定 CLI 路径；Photoshop 必须启用开发模式并返回主界面。
 3. 在 PS 增效工具中打开面板，进入设置选择接口，填写并保存自己的 API 地址和 Key。
@@ -70,6 +72,12 @@ OpenAI 模式的尺寸是模型输出尺寸，输入副本补边至对应比例�
 更新后还需在 Photoshop「帮助 → 系统信息」确认实际加载的版本；安装器显示 Enabled 不代表当前会话已切换。若同一插件残留多个版本登记，先备份本机 `UXP/PluginsStorage/PHSP/<主版本>/External/com.local.lk888.psedit`，再清理旧登记并恢复数据、安装最新版。Adobe 卸载可能移除该 ID 的共享设置与历史，不能直接卸载后丢弃备份。
 
 密钥保存在本机 UXP secureStorage。默认 LK888 连接的下拉菜单固定显示 GPT Image 2.5、Nano Banana 3、Nano Banana 2.1 和 Nano Banana Pro。自定义服务请选用该服务支持的图像编辑模型。模型可用性、速度及费用以平台账号为准。一次生成多张会提交多个任务。
+
+## 更新与发布
+
+已装 0.1.12 或更新版本的用户，打开插件「设置 → 更新」。发现新版后插件会下载并校验 CCX，打开 Adobe 安装器。确认覆盖安装后重启 Photoshop。第一次安装需要在 Release 页面下载安装包。安装包公开提供，API Key 由使用者在 Photoshop 中单独填写。
+
+维护者先递增 `plugin/manifest.json` 的版本并提交源码，再用 Adobe UXP Developer Tool 打包。将 CCX 命名为 `ps-local-edit.ccx`，上传到相应的 GitHub Release，例如 `v0.1.12`。标签和包内版本一致，确认附件已上传后将该 Release 正式发布为最新版本。插件通过仓库的最新正式 Release API 获取附件大小及 GitHub 计算的 SHA-256。
 
 ## 开发
 

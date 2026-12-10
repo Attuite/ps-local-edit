@@ -1,5 +1,5 @@
 const { app, imaging, constants, action } = require('photoshop');
-const { storage } = require('uxp');
+const { storage, shell } = require('uxp');
 const ps = require('./modules/ps');
 const fileUtils = require('./modules/fs');
 const { MODELS, NANO_BANANA_3, MediaClient, imageSources, unwrap, DEFAULT_CONNECTION, normalizeConnection, connectionKey } = require('./api');
@@ -130,6 +130,26 @@ function status(message, error = false) {
  show('status',!!message);
 }
 function saveJob() { if (job) localStorage.setItem('lk888-job', JSON.stringify(job)); else localStorage.removeItem('lk888-job'); }
+async function checkForUpdate(){
+ const {latestUpdate,downloadUpdate}=require('./updater');
+ const pluginFolder=await fs.getPluginFolder();
+ const installed=JSON.parse(await(await pluginFolder.getEntry('manifest.json')).read()).version;
+ status('正在检查更新…');
+ const update=await latestUpdate(installed);
+ if(!update){status('当前版本 '+installed+'，没有可用更新。');return;}
+ status('正在下载 '+update.version+' 安装包…');
+ const buffer=await downloadUpdate(update);
+ const folder=await fs.getTemporaryFolder();
+ const file=await folder.createFile('ps-local-edit-'+update.version+'.ccx',{overwrite:true});
+ await file.write(buffer,{format:storage.formats.binary});
+ try{
+  const error=await shell.openPath(file.nativePath,'打开已校验的局部改图 '+update.version+' 安装包。');
+  if(error)throw new Error(error);
+ }catch(_){
+  throw new Error('已下载并校验 '+update.version+'，未能打开 Adobe 安装器。可从项目的 GitHub Releases 手动下载安装。');
+ }
+ status('已打开 '+update.version+' 安装包。请在 Adobe 安装器中确认，完成后重启 Photoshop。');
+}
 function refresh() {
   tasksUI();
   $('generate').disabled = busy;
@@ -147,6 +167,7 @@ function refresh() {
   show('save-result', !!(job && job.source));
   $('import-result').disabled = busy; $('save-result').disabled = busy;
   $('reset-job').disabled = busy;
+  $('check-update').disabled = busy;
   syncInputs();
 }
 async function key(config=connection) {
@@ -453,6 +474,7 @@ async function init() {
     status(!last.endedAt?'已有状态查询尚未返回，可稍后导出记录。':last.outcome==='error'?'状态查询失败，耗时已记录，请导出查看。':'状态查询完成，用时 '+((last.endedAt-last.startedAt)/1000).toFixed(2)+' 秒，可导出记录。');
   }));
   $('settings-toggle').addEventListener('click', () => settingsPage(!settingsOpen));
+  $('check-update').addEventListener('click',()=>withBusy(checkForUpdate));
   const inputView=$('input-webview');
   const messageTarget=typeof window !== 'undefined' ? window : inputView;
   messageTarget.addEventListener('message',event=>{
