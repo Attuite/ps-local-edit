@@ -35,7 +35,7 @@ const server=http.createServer((request,response)=>{
   await page.goto('http://127.0.0.1:'+server.address().port+'/fixture');
   await page.evaluate(({sources,jobs,snapshots})=>{
    const create=document.createElement.bind(document);
-   document.createElement=(name,...args)=>create({'sp-menu':'optgroup','sp-menu-item':'option'}[name]||name,...args);
+   document.createElement=(name,...args)=>create({'sp-menu':'optgroup','sp-menu-item':'option','sp-action-button':'button'}[name]||name,...args);
    const views=Array.from(document.querySelectorAll('iframe'));
    for(const view of views)view.postMessage=data=>view.contentWindow.postMessage(data,'*');
    const listen=window.addEventListener.bind(window);
@@ -58,7 +58,7 @@ const server=http.createServer((request,response)=>{
    await page.waitForFunction(number=>document.querySelector('#panel-title').textContent==='局部改图 '+number,number);
    await page.waitForFunction(number=>document.querySelector('#input-webview').contentDocument.querySelector('#text').value==='测试记录 '+number,number);
    assert.equal(await history.locator('select option:checked').textContent(),'历史记录 · 局部改图 '+number);
-   assert.equal(await inputs.locator('.tile .name').nth(1).textContent(),'参考图 '+number);
+   assert.equal(await inputs.locator('.tile').nth(1).getAttribute('title'),'参考图 2 · 参考图 '+number);
    assert.equal(await page.locator('#quality').inputValue(),number===35?'auto':'2K');
    assert.equal(await page.locator('#output-size').inputValue(),number===35?'original':'3:4');
    const source=jobs.find(job=>job.number===number).tasks[0].results[0].source;
@@ -66,12 +66,17 @@ const server=http.createServer((request,response)=>{
    assert.equal(await inputs.locator('.tile img').first().getAttribute('src'),source);
    report.push({number,title:true,prompt:true,source:true,references:true,options:true,results:true});
   }
+  await page.locator('#quality-options [data-quality="4K"]').click();
+  assert.equal(await page.locator('#quality').inputValue(),'4K');
+  assert.equal(await page.locator('#quality-label').textContent(),'清晰度 · 4K');
+  assert.equal(await page.locator('#quality-options [aria-pressed="true"]').getAttribute('data-quality'),'4K');
   await inputs.locator('#text').fill('修改后保留的 34');
   await page.waitForFunction(()=>document.querySelector('#prompt').value==='修改后保留的 34');
   await history.locator('select').selectOption('fixture-35');
   await page.waitForFunction(()=>document.querySelector('#panel-title').textContent==='局部改图 35');
   await history.locator('select').selectOption('fixture-34');
   await page.waitForFunction(()=>document.querySelector('#input-webview').contentDocument.querySelector('#text').value==='修改后保留的 34');
+  assert.equal(await page.locator('#quality-label').textContent(),'清晰度 · 4K');
   assert.equal(await history.locator('select').isDisabled(),false);
   assert.equal(await history.locator('select option').count(),3);
   const menuStable=await history.locator('select').evaluate(select=>{const option=select.options[0],data={type:'history',jobs:Array.from(select.options).map(item=>({id:item.value,title:item.textContent.replace('历史记录 · ', '')})),selectedJobId:select.value,busy:false};window.dispatchEvent(new MessageEvent('message',{data}));return select.options[0]===option;});

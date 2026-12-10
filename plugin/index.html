@@ -24,12 +24,16 @@
 <label for="prompt">修改要求</label><textarea id="prompt" placeholder="例如：去掉镜子里的灯光，保留镜框与桌面的细节。"></textarea>
 </div>
 <div class="generation-options">
-  <label for="model">模型</label>
-  <sp-dropdown id="model" aria-label="模型"><sp-menu slot="options"><sp-menu-item value="tt-image-2.5" selected>GPT Image 2.5</sp-menu-item><sp-menu-item value="banana-3">Nano Banana 3</sp-menu-item><sp-menu-item value="banana-2.1">Nano Banana 2.1</sp-menu-item><sp-menu-item value="banana-pro">Nano Banana Pro</sp-menu-item></sp-menu></sp-dropdown>
   <div class="options">
-    <div class="option"><label for="quality">清晰度</label><sp-dropdown id="quality" aria-label="清晰度"><sp-menu slot="options"><sp-menu-item value="auto" selected>模型默认</sp-menu-item><sp-menu-item value="1K">1K</sp-menu-item><sp-menu-item value="2K">2K</sp-menu-item><sp-menu-item value="4K">4K</sp-menu-item></sp-menu></sp-dropdown></div>
-    <div class="option"><label for="count">张数</label><sp-dropdown id="count" aria-label="张数"><sp-menu slot="options"><sp-menu-item value="1" selected>1 张</sp-menu-item><sp-menu-item value="2">2 张</sp-menu-item><sp-menu-item value="3">3 张</sp-menu-item><sp-menu-item value="4">4 张</sp-menu-item></sp-menu></sp-dropdown></div>
+    <div class="option model-option">
+      <label for="model">模型</label>
+      <sp-dropdown id="model" aria-label="模型"><sp-menu slot="options"><sp-menu-item value="tt-image-2.5" selected>GPT Image 2.5</sp-menu-item><sp-menu-item value="banana-3">Nano Banana 3</sp-menu-item><sp-menu-item value="banana-2.1">Nano Banana 2.1</sp-menu-item><sp-menu-item value="banana-pro">Nano Banana Pro</sp-menu-item></sp-menu></sp-dropdown>
+    </div>
+    <div class="option count-option"><label for="count">张数</label><sp-dropdown id="count" aria-label="张数"><sp-menu slot="options"><sp-menu-item value="1" selected>1 张</sp-menu-item><sp-menu-item value="2">2 张</sp-menu-item><sp-menu-item value="3">3 张</sp-menu-item><sp-menu-item value="4">4 张</sp-menu-item></sp-menu></sp-dropdown></div>
   </div>
+  <label id="quality-label">清晰度 · 模型默认</label>
+  <div id="quality-options" role="group" aria-label="清晰度"></div>
+  <input id="quality" type="text" value="auto">
   <div class="size-row">
     <span id="size-summary">尺寸 · 匹配选区</span>
     <sp-action-button id="size-toggle" aria-controls="size-options" aria-expanded="false">调整尺寸</sp-action-button>

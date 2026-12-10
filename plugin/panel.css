@@ -60,6 +60,12 @@ sp-dropdown { width:100%; }
 .options { display:flex; }
 .option { flex:1; min-width:0; }
 .option + .option { margin-left:8px; }
+.model-option { flex:3; }
+.count-option { min-width:64px; }
+#quality { display:none; }
+#quality-options { display:flex; flex-wrap:wrap; align-items:center; }
+#quality-options sp-action-button { min-width:0; height:28px; margin:0 5px 2px 0; padding:0 8px; font-size:12px; }
+#quality-options sp-action-button.active { background:#304e70; color:#e1efff; border-color:#7ea6d2; }
 .size-row { margin:8px 0 0; font-size:12px; color:var(--muted); }
 #size-summary { min-width:0; padding-right:4px; }
 #size-options { margin-top:4px; }

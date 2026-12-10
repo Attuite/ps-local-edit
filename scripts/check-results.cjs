@@ -25,20 +25,20 @@ const { chromium } = require('playwright');
   assert.equal(new Set(tops).size,1);
 
   await page.locator('.result img').first().click();
-  await page.getByRole('button',{name:'添加图层',exact:true}).nth(1).click();
+  await page.getByRole('button',{name:'回填候选图 2',exact:true}).click();
   await page.getByRole('button',{name:'保存原图',exact:true}).nth(2).click();
   await page.locator('.result img').first().click({button:'right'});
   await page.click('#context-save');
   assert.deepEqual(await page.evaluate(()=>window.sent
    .filter(message=>['preview','import','save'].includes(message.type))
    .map(({type,taskId})=>({type,taskId}))),[
-   {type:'preview',taskId:'1'},
+   {type:'import',taskId:'1'},
    {type:'import',taskId:'2'},
    {type:'save',taskId:'3'},
    {type:'save',taskId:'1'},
   ]);
   assert.deepEqual(errors,[]);
-  console.log('Candidate grid and separate preview/import controls passed.');
+  console.log('Candidate grid, click-to-apply, and original-image saving passed.');
  } finally {
   await browser.close();
  }

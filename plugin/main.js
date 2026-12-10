@@ -1,5 +1,5 @@
 const { app, imaging, constants, action } = require('photoshop');
-const { storage, shell } = require('uxp');
+const { storage } = require('uxp');
 const ps = require('./modules/ps');
 const fileUtils = require('./modules/fs');
 const { MODELS, NANO_BANANA_3, MediaClient, imageSources, unwrap, DEFAULT_CONNECTION, normalizeConnection, connectionKey } = require('./api');
@@ -60,7 +60,34 @@ function qualityOptions(model){
  if(model===NANO_BANANA_3)sizes.push('8K');
  return [['auto','模型默认'],...sizes.map(size=>[size,size])];
 }
-function renderQualities(selected){renderDropdown('quality',qualityOptions($('model').value),selected);}
+function selectQuality(value,label){
+ $('quality').value=value;
+ $('quality-label').textContent='清晰度 · '+label;
+ for(const button of Array.from($('quality-options').children||[])){
+  const active=button.getAttribute('data-quality')===value;
+  button.className=active?'active':'';
+  button.setAttribute('aria-pressed',String(active));
+  if(active)button.setAttribute('selected','');
+  else button.removeAttribute('selected');
+ }
+}
+function renderQualities(selected=$('quality').value){
+ const options=qualityOptions($('model').value);
+ if(document.createElement){
+  const group=$('quality-options');
+  group.innerHTML='';
+  for(const [value,label] of options){
+   const button=document.createElement('sp-action-button');
+   button.textContent=value==='auto'?'默认':label;
+   button.setAttribute('data-quality',value);
+   button.setAttribute('aria-label',label);
+   button.disabled=busy;
+   button.addEventListener('click',()=>{if(!busy)selectQuality(value,label);});
+   group.appendChild(button);
+  }
+ }
+ selectQuality(...(options.find(([value])=>value===selected)||options[0]));
+}
 function updateSizeSummary(){
  const size=$('output-size').value;
  $('size-summary').textContent='尺寸 · '+(!size || size==='original' || size==='auto'?'匹配选区':size.replace('x',' × '));
@@ -107,7 +134,8 @@ function refresh() {
   tasksUI();
   $('generate').disabled = busy;
   $('generate').textContent = '生成';
-  $('quality').disabled = busy; $('count').disabled = busy; $('output-size').disabled = busy;
+  for(const button of Array.from($('quality-options').children||[]))button.disabled=busy;
+  $('count').disabled = busy; $('output-size').disabled = busy;
   $('capture-selection').disabled=busy; $('refresh-selection').disabled=busy;
   show('pause-wait',false);
   $('model').disabled = busy; $('prompt').disabled = busy;
@@ -259,9 +287,8 @@ async function openHistory(id){
  status([message,modelHint].filter(Boolean).join(' '));
 }
 async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data.jobId),task=record?.tasks.find(t=>t.id===data.taskId),result=task?.results[data.index];if(!result)throw new Error('结果不存在。');
- if(data.type==='preview')status('正在打开原图预览…');
+ if(data.type==='import')status('正在回填到原选区…');
  const {buffer,ext}=await download(result.source);
- if(data.type==='preview'){const folder=await fs.getTemporaryFolder(),file=await folder.createFile('preview-'+task.id+'-'+data.index+'.'+ext,{overwrite:true});await file.write(buffer,{format:storage.formats.binary});const error=await shell.openPath(file.nativePath);if(error)throw new Error(error);status('');return;}
  if(data.type==='save'){const file=await fs.getFileForSaving('AI-'+task.id+'-'+(data.index+1)+'.'+ext,{types:[ext]});if(file){await file.write(buffer,{format:storage.formats.binary});status('已保存原图。');}return;}
  const region=await restoreCapture(record.captureRef),doc=app.activeDocument;
  if(!doc || doc.id!==region.context.documentId || doc.name!==region.context.documentName)throw new Error('请切回任务对应的原文档，再点击结果图片。');
@@ -407,7 +434,7 @@ async function init() {
    if(data.type==='deleteJob'){withBusy(async()=>{const record=queue.jobs.find(j=>j.id===data.jobId);queue.jobs=queue.jobs.filter(j=>j.id!==data.jobId);if(selectedJobId===data.jobId)selectedJobId=null;queue.save();if(record?.captureRef && /^(region|legacy)-/.test(record.captureRef)){const folder=await fs.getDataFolder();for(const ext of ['.json','.bin'])try{await(await folder.getEntry(record.captureRef+ext)).delete();}catch(_){}}status('已删除本机历史记录。已提交的平台任务不会因此取消。');});return;}
    if(data.type==='dimensions'){const result=queue.jobs.find(j=>j.id===data.jobId)?.tasks.find(t=>t.id===data.taskId)?.results[data.index];if(result && (result.width!==data.width || result.height!==data.height)){result.width=data.width;result.height=data.height;localStorage.setItem('lk888-jobs',JSON.stringify(queue.jobs));}return;}
    if(data.type==='query'){const record=queue.jobs.find(j=>j.id===data.jobId);if(record)record.tasks.filter(t=>t.state==='running').forEach(t=>queue.query(record,t));return;}
-   if(['import','save','preview'].includes(data.type) && data.jobId===selectedJobId)withBusy(()=>candidateAction(data));
+   if(['import','save'].includes(data.type) && data.jobId===selectedJobId)withBusy(()=>candidateAction(data));
   });
   taskView.addEventListener('loaderror',()=>status('结果区加载失败，请重新打开面板。',true));
   if(typeof setInterval!=='undefined')setInterval(()=>queue.tick(),POLL_INTERVAL_MS);
@@ -469,7 +496,11 @@ async function init() {
   }));
   $('test-key').addEventListener('click', () => withBusy(async () => { await (await client()).balance(); status('已保存连接的鉴权请求成功，图片编辑能力需以生成结果为准。'); }));
   $('prompt').addEventListener('input', () => localStorage.setItem('lk888-prompt', $('prompt').value));
-  $('model').addEventListener('change', () => renderQualities());
+  $('model').addEventListener('change',event=>{
+    const chosen=modelList[event.target.selectedIndex];
+    if(chosen && event.target.value!==chosen.id)event.target.value=chosen.id;
+    renderQualities();
+  });
   $('output-size').addEventListener('change',updateSizeSummary);
   $('size-toggle').addEventListener('click',()=>{
     const toggle=$('size-toggle');

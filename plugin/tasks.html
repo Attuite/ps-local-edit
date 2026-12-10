@@ -12,18 +12,14 @@ body { margin:0; background:#292929; color:#f2f2f2; font:13px "Segoe UI","Micros
 button { font:inherit; color:inherit; cursor:pointer; }
 button:disabled { opacity:.55; cursor:default; }
 button:focus-visible { outline:2px solid #9cc5ff; outline-offset:-2px; }
-.preview { display:block; position:relative; width:100%; padding:0; border:0; background:#1f1f1f; }
-.preview img { display:block; width:100%; height:106px; object-fit:contain; }
-.result:only-child .preview img { height:180px; }
-.magnify { position:absolute; right:5px; top:5px; padding:2px 5px; background:#202020e6; color:white; border-radius:4px; }
-.result-info { padding:6px; }
-.meta { min-height:16px; margin:0 0 4px; color:#c5c5c5; font-size:11px; }
-.actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
-.actions button,#context-save { border:1px solid transparent; border-radius:4px; padding:4px 6px; white-space:nowrap; font-size:12px; }
-.actions .apply { flex:1; background:#304e70; border-color:#51719a; }
-.secondary { background:transparent; color:#dedede; }
-.preview:hover .magnify,.secondary:hover { background:#444; }
-.apply:hover { background:#3a608b; }
+.apply { display:block; width:100%; padding:0; border:0; background:#1f1f1f; }
+.apply img { display:block; width:100%; height:106px; object-fit:contain; }
+.result:only-child .apply img { height:180px; }
+.apply:not(:disabled):hover { outline:1px solid #9cc5ff; outline-offset:-1px; }
+.result-info { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:6px; }
+.meta { margin:0; color:#c5c5c5; font-size:11px; }
+.secondary { background:transparent; color:#dedede; border:1px solid transparent; border-radius:4px; padding:4px 6px; white-space:nowrap; font-size:12px; }
+.secondary:hover { background:#444; }
 #context { position:fixed; z-index:1; background:#3a3a3a; border:1px solid #666; border-radius:4px; }
 </style>
 </head>
@@ -68,13 +64,9 @@ function render(job){
  candidates.forEach(({result,target},index)=>{
   const card=document.createElement('article');
   card.className='result';
-  const preview=actionButton('','preview','preview',target);
-  preview.title='在系统图片查看器中放大预览';
-  preview.setAttribute('aria-label','放大预览候选图 '+(index+1));
-  const magnify=document.createElement('span');
-  magnify.className='magnify';
-  magnify.textContent='放大';
-  magnify.setAttribute('aria-hidden','true');
+  const apply=actionButton('','apply','import',target);
+  apply.title='点击按原选区回填';
+  apply.setAttribute('aria-label','回填候选图 '+(index+1));
   const image=document.createElement('img');
   image.alt='候选图 '+(index+1);
   const info=document.createElement('div');
@@ -86,15 +78,9 @@ function render(job){
   image.onload=()=>{meta.textContent=image.naturalWidth+' × '+image.naturalHeight+imported;};
   image.onerror=()=>{meta.textContent='缩略图不可用'+imported;};
   image.src=result.source;
-  preview.append(image,magnify);
-  const actions=document.createElement('div');
-  actions.className='actions';
-  actions.append(
-   actionButton(result.imported?'再次添加':'添加图层','apply','import',target),
-   actionButton('保存原图','secondary','save',target),
-  );
-  info.append(meta,actions);
-  card.append(preview,info);
+  apply.append(image);
+  info.append(meta,actionButton('保存原图','secondary','save',target));
+  card.append(apply,info);
   card.addEventListener('contextmenu',event=>{
    event.preventDefault();
    if(busy)return;
