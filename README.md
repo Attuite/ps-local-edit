@@ -6,7 +6,7 @@ Photoshop 内的简洁 UXP 面板，使用 PS 原生选区完成局部修改。�
 
 Nano Banana 2/Pro 的补边采用[官方实际像素尺寸表](https://ai.google.dev/gemini-api/docs/image-generation)，例如标称 3:2 对应 1264×848、2528×1696 或 5056×3392。回填宽高使用同一缩放率，按原选区蒙版隐藏补边。比例差异超过目标画布 1 像素时停止回填，可保存原图手动处理。
 
-Nano Banana 3 可选模型默认、1K、2K、4K 和 8K，并按 [Google 的像素尺寸表](https://aistudio.google.com/docs/image-generation#aspect-ratios-and-image-size)计算上传补边。例如 8K 的 1:1 为 8192×8192，16:9 为 10880×6120。LK888 的模型及档位开放情况以实际服务为准。
+0.1.9 新增 Nano Banana 3，可选模型默认、1K、2K、4K 和 8K，并按 [Google 的像素尺寸表](https://aistudio.google.com/docs/image-generation#aspect-ratios-and-image-size)计算上传补边。例如 8K 的 1:1 为 8192×8192，16:9 为 10880×6120。LK888 的模型及档位开放情况以实际服务为准。
 
 点击结果添加图层时，插件会对照本机保存的输入图和模型返回图。多处对应结构能共同确认缩放或位移时，先校正智能对象，再加蒙版。校正后若边缘只剩窄条未被返回图覆盖，边缘会渐变到下方原图。结构匹配不足时，面板会提示已按任务坐标放置，可在 Photoshop 内微调。这个步骤也适用于保存了原始输入的历史结果。
 
@@ -56,7 +56,7 @@ OpenAI 模式的尺寸是模型输出尺寸，输入副本补边至对应比例�
 
 需要 Photoshop 25.1 或更新版本。上游作者报告 Photoshop 27.6 已加载并完成实际生成与图层回填；该报告不代表本 Fork 的验证结果。不同宿主和模型仍需自行验证。
 
-1. 尝试双击 `dist/局部改图-Attuite-0.1.8.ccx` 使用 Creative Cloud 安装。
+1. 尝试双击 `dist/局部改图-Attuite-0.1.9.ccx` 使用 Creative Cloud 安装。
 2. 若本地 CCX 无法安装，通过 Adobe UXP Developer Tool 添加 `plugin/manifest.json`，点击 Load。
    若已安装 Adobe 官方 UXP CLI，也可运行 `./scripts/load-local.ps1`，或使用 `-UxpCommand` 指定 CLI 路径；Photoshop 必须启用开发模式并返回主界面。
 3. 在 PS 增效工具中打开面板，进入设置选择接口，填写并保存自己的 API 地址和 Key。
