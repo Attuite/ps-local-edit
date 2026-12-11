@@ -38,12 +38,7 @@ function generationFrame(width, height, protocol, model, selected, quality = 'au
 function uniformScale(width, height, bounds) {
  positiveDimensions(width, height);
  positiveDimensions(bounds.width, bounds.height);
- const scale = Math.min(bounds.width / width, bounds.height / height);
- // Allow at most one destination pixel of host rounding; never stretch either axis.
- if (bounds.width - width * scale > 1 || bounds.height - height * scale > 1) {
-  throw new Error(`生成图 ${width} × ${height} 与输入画布 ${bounds.width} × ${bounds.height} 的比例不一致，已停止回填以避免拉伸和接缝。可保存原图手动处理；旧结果不会自动修复。`);
- }
- return scale;
+ return Math.min(bounds.width / width, bounds.height / height);
 }
 
 module.exports = {RATIOS, generationFrame, uniformScale};

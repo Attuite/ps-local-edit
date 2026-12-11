@@ -1511,8 +1511,16 @@ async function placeAsEditableSmartObject(file, bounds, targetDoc, capture, regi
         stage = '打开候选图失败';
         tempDoc = await app.open(file);
         const { width, height } = tempDoc;
-        stage = '候选图像素比例校验失败';
+        stage = '读取候选图像素尺寸失败';
         const nativeScale = uniformScale(width, height, bounds);
+        const fittedWidth = width * nativeScale;
+        const fittedHeight = height * nativeScale;
+        const fittedBounds = {
+            left: bounds.left + (bounds.width - fittedWidth) / 2,
+            top: bounds.top + (bounds.height - fittedHeight) / 2,
+            width: fittedWidth,
+            height: fittedHeight
+        };
 
         stage = '转换候选图为智能对象失败';
         if (tempDoc.mode !== constants.DocumentMode.RGB) {
@@ -1529,7 +1537,7 @@ async function placeAsEditableSmartObject(file, bounds, targetDoc, capture, regi
         if (source && imagePixels.left === 0 && imagePixels.top === 0 && imagePixels.right === width && imagePixels.bottom === height) {
             try {
                 const result = await getAlignmentSample(tempDoc, imageLayer);
-                registration = registerResult(source, result, capture, bounds, registrationInput.selection);
+                registration = registerResult(source, result, capture, fittedBounds, registrationInput.selection);
             } catch (error) {
                 console.warn('Could not register result:', error);
             }
@@ -1559,16 +1567,16 @@ async function placeAsEditableSmartObject(file, bounds, targetDoc, capture, regi
         app.activeDocument = targetDoc;
         targetDoc.activeLayers = [duplicatedLayer];
 
-        const frame = registration?.bounds || bounds;
-        const scale = nativeScale * frame.width / bounds.width;
+        const frame = registration?.bounds || fittedBounds;
+        const scale = frame.width / width;
         // Preserve the offset of visible pixels within the original canvas, including alpha margins.
         const pixelBounds = {
-            left: frame.left + (frame.width - width * scale) / 2 + pixels.left * scale,
-            top: frame.top + (frame.height - height * scale) / 2 + pixels.top * scale,
+            left: frame.left + pixels.left * scale,
+            top: frame.top + pixels.top * scale,
             width: (pixels.right - pixels.left) * scale,
             height: (pixels.bottom - pixels.top) * scale
         };
-        const dimensions = await transformLayerToBounds(duplicatedLayer, pixelBounds, { ratioValidated: true });
+        const dimensions = await transformLayerToBounds(duplicatedLayer, pixelBounds);
 
         return {
             placedImageWidth: dimensions.width,
@@ -1700,13 +1708,12 @@ async function applySmartObjectNativeMask(parentDoc) {
 }
 
 /**
- * Scale a layer uniformly and center it in matching target bounds; reject mismatches.
+ * Scale a layer uniformly and center it within the target bounds.
  * @param {object} layer - The layer to transform
  * @param {object} bounds - The target bounds {left, top, width, height}
- * @param {object} [options] - Whether the aspect ratio was validated from the source canvas
  * @returns {Promise<{width: number, height: number}>} Original native dimensions of the layer before transform
  */
-async function transformLayerToBounds(layer, bounds, { ratioValidated = false } = {}) {
+async function transformLayerToBounds(layer, bounds) {
     const layerBounds = layer.bounds;
     const currentWidth = layerBounds.right - layerBounds.left;
     const currentHeight = layerBounds.bottom - layerBounds.top;
@@ -1715,9 +1722,7 @@ async function transformLayerToBounds(layer, bounds, { ratioValidated = false } 
     console.log(`Target bounds: w=${bounds.width}, h=${bounds.height}`);
 
     if (currentWidth <= 0 || currentHeight <= 0) throw new Error('Photoshop 返回的回填图层没有有效的像素边界。');
-    const scale = ratioValidated
-        ? Math.min(bounds.width / currentWidth, bounds.height / currentHeight)
-        : uniformScale(currentWidth, currentHeight, bounds);
+    const scale = uniformScale(currentWidth, currentHeight, bounds);
 
     // Step 1: Scale
     if (scale !== 1) {

@@ -36,11 +36,16 @@ test('explicit sizes and OpenAI auto both constrain generation and preserve the 
  }
 });
 
-test('old mismatched results and invalid sizes are rejected rather than stretched', () => {
- assert.throws(()=>uniformScale(2528,1696,{width:2022,height:1348}),/比例不一致/);
- assert.throws(()=>uniformScale(2304,1856,{width:1996,height:1568}),/比例不一致/);
+test('fill-back fits images uniformly and rejects invalid dimensions', () => {
  assert.equal(uniformScale(2048,2048,{width:307,height:307}),307/2048);
  assert.ok(uniformScale(400,200,{width:200,height:101})>0);
  for(const value of [0,-1,NaN,Infinity]) assert.throws(()=>uniformScale(value,100,{width:100,height:100}),/尺寸无效/);
  assert.throws(()=>generationFrame(100,100,'openai','custom','4:3'),/不支持/);
+});
+
+test('fill-back accepts rounding differences and substantially different aspect ratios', () => {
+ const frame = {width:1849,height:1032};
+ assert.equal(uniformScale(2693,1504,frame),1032/1504);
+ assert.equal(uniformScale(2693,1504,{width:1849,height:1849}),1849/2693);
+ assert.equal(uniformScale(1504,2693,frame),1032/2693);
 });
