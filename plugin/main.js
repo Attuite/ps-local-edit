@@ -132,23 +132,24 @@ function status(message, error = false) {
 function saveJob() { if (job) localStorage.setItem('lk888-job', JSON.stringify(job)); else localStorage.removeItem('lk888-job'); }
 async function checkForUpdate(){
  const {latestUpdate,downloadUpdate}=require('./updater');
+ const platform=require('os').platform();
  const pluginFolder=await fs.getPluginFolder();
  const installed=JSON.parse(await(await pluginFolder.getEntry('manifest.json')).read()).version;
  status('正在检查更新…');
- const update=await latestUpdate(installed);
+ const update=await latestUpdate(installed,platform);
  if(!update){status('当前版本 '+installed+'，没有可用更新。');return;}
  status('正在下载 '+update.version+' 安装包…');
  const buffer=await downloadUpdate(update);
  const folder=await fs.getTemporaryFolder();
- const file=await folder.createFile('ps-local-edit-'+update.version+'.ccx',{overwrite:true});
+ const file=await folder.createFile(update.version+'-'+update.assetName,{overwrite:true});
  await file.write(buffer,{format:storage.formats.binary});
  try{
-  const error=await shell.openPath(file.nativePath,'打开已校验的局部改图 '+update.version+' 安装包。');
+  const error=await shell.openPath(file.nativePath,'启动已校验的局部改图 '+update.version+' 安装程序。请先保存打开的文档，安装后重启 Photoshop。');
   if(error)throw new Error(error);
  }catch(_){
-  throw new Error('已下载并校验 '+update.version+'，未能打开 Adobe 安装器。可从项目的 GitHub Releases 手动下载安装。');
+  throw new Error('已下载并校验 '+update.version+'，未能启动安装程序。可从项目的 GitHub Releases 手动下载安装。');
  }
- status('已打开 '+update.version+' 安装包。请在 Adobe 安装器中确认，完成后重启 Photoshop。');
+ status('已启动 '+update.version+' 安装程序。安装完成后保存文档并重启 Photoshop。');
 }
 function refresh() {
   tasksUI();

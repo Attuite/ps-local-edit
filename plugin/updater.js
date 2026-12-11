@@ -2,7 +2,6 @@ const sha256 = require('./modules/third-party/js-sha256');
 
 const REPOSITORY = 'Attuite/ps-local-edit';
 const RELEASE_API = 'https://api.github.com/repos/' + REPOSITORY + '/releases/latest';
-const ASSET_NAME = 'ps-local-edit.ccx';
 const MAX_PACKAGE_BYTES = 16 * 1024 * 1024;
 
 function releaseVersion(tag) {
@@ -34,7 +33,7 @@ async function fetchWithTimeout(url, options, read) {
  }
 }
 
-async function latestUpdate(installed) {
+async function latestUpdate(installed, platform) {
  const release = await fetchWithTimeout(
   RELEASE_API, {redirect:'error',headers:{Accept:'application/vnd.github+json','Cache-Control':'no-cache','User-Agent':'ps-local-edit-updater'}},
   async response => {
@@ -48,13 +47,14 @@ async function latestUpdate(installed) {
  );
  if (!release || release.draft || release.prerelease || !newerThan(release.tag_name, installed)) return null;
 
- const asset = release.assets?.find(item => item.name === ASSET_NAME && item.state === 'uploaded');
- const url = 'https://github.com/' + REPOSITORY + '/releases/download/' + release.tag_name + '/' + ASSET_NAME;
+ const assetName = /^win/.test(platform || '') ? 'ps-local-edit-setup.exe' : 'ps-local-edit.ccx';
+ const asset = release.assets?.find(item => item.name === assetName && item.state === 'uploaded');
+ const url = 'https://github.com/' + REPOSITORY + '/releases/download/' + release.tag_name + '/' + assetName;
  if (!asset || asset.browser_download_url !== url || !/^sha256:[a-f0-9]{64}$/i.test(asset.digest || '') ||
      !Number.isInteger(asset.size) || asset.size <= 0 || asset.size > MAX_PACKAGE_BYTES) {
-  throw new Error('新版安装包或 SHA-256 校验信息不完整，请联系维护者。');
+  throw new Error('新版附件 '+assetName+' 或 SHA-256 校验信息不完整，请联系维护者。');
  }
- return {version:releaseVersion(release.tag_name).join('.'),url,size:asset.size,digest:asset.digest.slice(7).toLowerCase()};
+ return {version:releaseVersion(release.tag_name).join('.'),assetName,url,size:asset.size,digest:asset.digest.slice(7).toLowerCase()};
 }
 
 async function downloadUpdate(update) {

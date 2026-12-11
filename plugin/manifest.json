@@ -2,7 +2,7 @@
   "manifestVersion": 5,
   "id": "com.local.lk888.psedit",
   "name": "局部改图",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "main": "index.html",
   "icons": [
     {
@@ -16,7 +16,7 @@
   ],
   "host": {
     "app": "PS",
-    "minVersion": "25.1.0",
+    "minVersion": "26.0.0",
     "data": {
       "apiVersion": 2
     }
@@ -69,7 +69,7 @@
       "enableMessageBridge": "localAndRemote"
     },
     "launchProcess": {
-      "extensions": [".ccx"]
+      "extensions": [".exe", ".ccx"]
     }
   }
 }

@@ -2,6 +2,8 @@
 
 Photoshop 内的简洁 UXP 面板，使用 PS 原生选区完成局部修改。本 Fork 由 Attuite 维护，保留 LK888 任务接口，并加入自定义 OpenAI 兼容图片编辑 API。
 
+0.1.13 支持在 Windows 下载并打开独立 EXE 安装器。插件需要 Photoshop 26.0 或更新版本。
+
 0.1.12 在「设置」中加入「更新」。插件读取 GitHub 上最新的正式 Release，下载并核对安装包后交给 Adobe 安装器。
 
 0.1.11 清晰度改用直接点选的档位按钮，当前档位显示在「清晰度」后。点击候选图会按原选区位置直接回填为独立图层。
@@ -60,9 +62,9 @@ OpenAI 模式的尺寸是模型输出尺寸，输入副本补边至对应比例�
 
 ## 安装
 
-需要 Photoshop 25.1 或更新版本。上游作者报告 Photoshop 27.6 已加载并完成实际生成与图层回填；该报告不代表本 Fork 的验证结果。不同宿主和模型仍需自行验证。
+需要 Photoshop 26.0（Photoshop 2025）或更新版本。输入区、历史和候选结果使用本地 WebView，该功能需要 UXP 8.0。 [Adobe UXP 版本说明](https://medium.com/adobetech/updates-for-creative-cloud-desktop-extensibility-0dd5c663563e)
 
-1. 从 [GitHub Releases](https://github.com/Attuite/ps-local-edit/releases/latest) 下载 `ps-local-edit.ccx`，双击后用 Creative Cloud 安装。维护者也可从本机 `dist` 目录安装。
+1. 从 [GitHub Releases](https://github.com/Attuite/ps-local-edit/releases) 下载对应平台的安装包。Windows 双击 `ps-local-edit-setup.exe`，无需 Creative Cloud。macOS 双击 `ps-local-edit.ccx`，由 Creative Cloud 安装。
 2. 若本地 CCX 无法安装，通过 Adobe UXP Developer Tool 添加 `plugin/manifest.json`，点击 Load。
    若已安装 Adobe 官方 UXP CLI，也可运行 `./scripts/load-local.ps1`，或使用 `-UxpCommand` 指定 CLI 路径；Photoshop 必须启用开发模式并返回主界面。
 3. 在 PS 增效工具中打开面板，进入设置选择接口，填写并保存自己的 API 地址和 Key。
@@ -75,9 +77,11 @@ OpenAI 模式的尺寸是模型输出尺寸，输入副本补边至对应比例�
 
 ## 更新与发布
 
-已装 0.1.12 或更新版本的用户，打开插件「设置 → 更新」。发现新版后插件会下载并校验 CCX，打开 Adobe 安装器。确认覆盖安装后重启 Photoshop。第一次安装需要在 Release 页面下载安装包。安装包公开提供，API Key 由使用者在 Photoshop 中单独填写。
+Windows 上从 0.1.12 切换到 EXE 更新流程，需要先运行一次 0.1.13 或更新版本的 Windows 安装包。之后在「设置 → 更新」下载并校验新版 EXE，确认 Photoshop 的启动提示即可打开安装程序。安装完成后保存文档并重启 Photoshop。macOS 使用同版本的 CCX 安装包。
 
-维护者先递增 `plugin/manifest.json` 的版本并提交源码，再用 Adobe UXP Developer Tool 打包。将 CCX 命名为 `ps-local-edit.ccx`，上传到相应的 GitHub Release，例如 `v0.1.12`。标签和包内版本一致，确认附件已上传后将该 Release 正式发布为最新版本。插件通过仓库的最新正式 Release API 获取附件大小及 GitHub 计算的 SHA-256。
+Windows 安装器仅更新当前用户的插件程序和登记记录。同一 Windows 用户和 Photoshop 主版本内的 API Key、设置及改图历史沿用原存储。首次使用的同事在插件设置里填写自己的 Key。
+
+维护者先递增 `plugin/manifest.json` 的版本并提交源码，再用 Adobe UXP Developer Tool 生成 CCX。运行 `./scripts/windows-installer/Build.ps1 -Package <CCX路径>` 生成 `.tools/releases/<版本>/ps-local-edit-setup.exe`。将 EXE 和命名为 `ps-local-edit.ccx` 的 CCX 一同上传到版本对应的 GitHub Release。确认附件已上传后，将该 Release 正式发布为最新版本。插件按平台选择附件，并核对 GitHub 提供的下载大小与 SHA-256。
 
 ## 开发
 
