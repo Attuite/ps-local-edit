@@ -8,6 +8,18 @@ const settings = require('./settings.js');
 const { uniformScale } = require('../image-geometry');
 const { SAMPLE_SIZE, registerResult } = require('../image-registration');
 
+function photoshopError(stage, error) {
+    const message = typeof error === 'string' ? error : error?.message;
+    const code = error?.number ?? error?.result ?? error?.code;
+    const detail = message || (typeof code === 'number' ? `Photoshop 错误 ${code}` : '');
+    return new Error(detail ? `${stage}：${detail}` : `${stage}。`);
+}
+
+async function playPlacementCommand(command) {
+    const [result] = await action.batchPlay([command], { synchronousExecution: true });
+    if (result?._obj === 'error') throw result;
+}
+
 /**
  * Check if there is an active document
  * @returns {boolean}
@@ -1100,14 +1112,12 @@ function fadeUncoveredEdges(buffer, width, height, bounds, {image, selection}) {
  */
 async function applyLayerMaskToLayer(doc, layer, psImageData, bounds, maskWidth, maskHeight, featherRadius = 0) {
     // First create an empty mask (reveal all / hide all)
-    await action.batchPlay([
-        {
-            _obj: "make",
-            at: { _ref: "channel", _enum: "channel", _value: "mask" },
-            new: { _class: "channel" },
-            using: { _enum: "userMaskEnabled", _value: "hideAll" }
-        }
-    ], { synchronousExecution: true });
+    await playPlacementCommand({
+        _obj: "make",
+        at: { _ref: "channel", _enum: "channel", _value: "mask" },
+        new: { _class: "channel" },
+        using: { _enum: "userMaskEnabled", _value: "hideAll" }
+    });
 
     // Put the mask data with correct target bounds
     await imaging.putLayerMask({
@@ -1199,65 +1209,58 @@ async function restoreSelection(doc, bounds, maskImageData, featherOptions = {})
  * Place result image back into Photoshop or restore selection
  * Creates Smart Object with optional layer mask and feathering, or restores selection
  * @param {'so'|'editableSo'|'mask'|'selection'} placeBackMode - Placement mode ('so' for fast standard placement, 'editableSo' for editable Smart Object, 'mask' for editable Smart Object with native document mask, 'selection' to restore selection only)
- * @param {string} fileToken - Session token for result file
+ * @param {object} file - UXP file entry for the result image
  * @param {object} bounds - Original capture bounds {left, top, width, height}
  * @param {object} [maskImageData] - The mask ImageData (or null if no mask)
  * @param {object} [featherOptions={}] - Overrides for the mask edge softening; see MASK_FEATHER
  *        for the defaults and the meaning of each field. Pass `{ enabled: false }` to place
  *        the mask with a hard edge, as it was before this option existed.
  */
-async function placeBack(placeBackMode, fileToken, bounds, maskImageData, featherOptions = {}, registrationInput = null) {
+async function placeBack(placeBackMode, file, bounds, maskImageData, featherOptions = {}, registrationInput = null) {
     const doc = app.activeDocument;
     const imageBounds = featherOptions.imageBounds || bounds;
     let registration = null;
+    let placementError;
+    let stage = 'Photoshop 无法开始回填';
 
     const isSelectionOnly = placeBackMode === 'selection';
     const applyPlaceBackAsMask = placeBackMode === 'mask';
     const CREATE_EDITABLE_SMART_OBJECTS = applyPlaceBackAsMask || placeBackMode === 'editableSo';
 
-    await core.executeAsModal(async (executionContext) => {
+    const place = async (executionContext) => {
         const hostControl = executionContext.hostControl;
-        if (registrationInput) {
-            if (doc?.id !== registrationInput.documentId || app.activeDocument?.id !== registrationInput.documentId) {
-                throw new Error('请切回任务对应的原文档，再点击结果图片。');
-            }
-            if (doc.width !== registrationInput.documentWidth || doc.height !== registrationInput.documentHeight) {
-                throw new Error('原画布尺寸已改变，请保存原图后手动导入。');
-            }
-        }
-        const documentID = doc.id;
-
-        // Suspend history for single undo
-        const suspensionID = await hostControl.suspendHistory({
-            documentID: documentID,
-            name: isSelectionOnly ? "Restore Selection FromPS" : "Place Back FromPS/ToPS"
-        });
-
-        console.log(`Starting Place Back operation (mode: ${placeBackMode})...`);
-        console.log("File Token:", fileToken ? "Present" : "Missing");
-        console.log("Bounds:", JSON.stringify(bounds));
-        console.log("Mask Data:", maskImageData ? "Present" : "Missing");
-        const effectiveFeatherConfig = Object.assign({}, MASK_FEATHER, featherOptions);
-        console.log("Feather Config:", JSON.stringify(effectiveFeatherConfig));
-
-        // Local adaptation: roll back partially inserted layers when mask/placement fails.
+        let suspensionID;
         let commitHistory = true;
         try {
+            if (registrationInput) {
+                if (doc?.id !== registrationInput.documentId || app.activeDocument?.id !== registrationInput.documentId) {
+                    throw new Error('请切回任务对应的原文档，再点击结果图片。');
+                }
+                if (doc.width !== registrationInput.documentWidth || doc.height !== registrationInput.documentHeight) {
+                    throw new Error('原画布尺寸已改变，请保存原图后手动导入。');
+                }
+            }
+
+            stage = '无法记录原文档的历史状态';
+            suspensionID = await hostControl.suspendHistory({
+                documentID: doc.id,
+                name: isSelectionOnly ? "Restore Selection FromPS" : "Place Back FromPS/ToPS"
+            });
+
+            console.log(`Starting Place Back operation (mode: ${placeBackMode})...`);
             if (isSelectionOnly) {
+                stage = '恢复选区失败';
                 await restoreSelection(doc, bounds, maskImageData, featherOptions);
                 return;
             }
 
+            stage = '图层回填失败';
             // Step 1 to 3: Placement & Transformation
             let placedImageWidth = 0;
             let placedImageHeight = 0;
 
             if (CREATE_EDITABLE_SMART_OBJECTS) {
-                // NEW PATH: High-Res Editable Smart Object via Temp Document 
-                // useful when pasted image is larger than the document. 
-                // it prevents automatic resizing of pasted image
-                console.log("Using High-Res Editable Smart Object path...");
-                const result = await placeAsEditableSmartObject(fileToken, imageBounds, doc, bounds, registrationInput);
+                const result = await placeAsEditableSmartObject(file, imageBounds, doc, bounds, registrationInput);
                 placedImageWidth = result.placedImageWidth;
                 placedImageHeight = result.placedImageHeight;
                 registration = result.registration;
@@ -1268,24 +1271,23 @@ async function placeBack(placeBackMode, fileToken, bounds, maskImageData, feathe
                 // Step 1: Place the image as new layer
                 try {
                     console.log("Step 1: Placing image...");
-                    await action.batchPlay([
-                        {
-                            _obj: "placeEvent",
-                            null: {
-                                _path: fileToken,
-                                _kind: "local"
-                            },
-                            freeTransformCenterState: {
-                                _enum: "quadCenterState",
-                                _value: "QCSAverage"
-                            },
-                            offset: {
-                                _obj: "offset",
-                                horizontal: { _unit: "pixelsUnit", _value: 0 },
-                                vertical: { _unit: "pixelsUnit", _value: 0 }
-                            }
+                    const fileToken = require('uxp').storage.localFileSystem.createSessionToken(file);
+                    await playPlacementCommand({
+                        _obj: "placeEvent",
+                        null: {
+                            _path: fileToken,
+                            _kind: "local"
+                        },
+                        freeTransformCenterState: {
+                            _enum: "quadCenterState",
+                            _value: "QCSAverage"
+                        },
+                        offset: {
+                            _obj: "offset",
+                            horizontal: { _unit: "pixelsUnit", _value: 0 },
+                            vertical: { _unit: "pixelsUnit", _value: 0 }
                         }
-                    ], { synchronousExecution: true });
+                    });
                 } catch (placeError) {
                     console.error("Step 1 Failed (Place):", placeError);
                     throw new Error(`Failed to place image: ${placeError.message}`);
@@ -1367,7 +1369,7 @@ async function placeBack(placeBackMode, fileToken, bounds, maskImageData, feathe
                     }
                 } catch (maskError) {
                     console.error("Step 4 Failed (Mask):", maskError);
-                    throw new Error(`Failed to apply mask: ${maskError.message}`);
+                    throw photoshopError('创建原选区蒙版失败', maskError);
                 }
             }
 
@@ -1421,13 +1423,28 @@ async function placeBack(placeBackMode, fileToken, bounds, maskImageData, feathe
         } catch (fatalError) {
             commitHistory = false;
             console.error("PlaceBack Fatal Error:", fatalError);
-            throw fatalError;
+            // Photoshop may discard the error message when it crosses the modal boundary.
+            placementError = photoshopError(stage, fatalError);
+            throw placementError;
         } finally {
-            // Resume history
-            await hostControl.resumeHistory(suspensionID, commitHistory);
+            if (suspensionID != null) {
+                stage = commitHistory ? '保存回填历史状态失败' : '撤销未完成的回填失败';
+                try {
+                    await hostControl.resumeHistory(suspensionID, commitHistory);
+                } catch (error) {
+                    const historyError = photoshopError(stage, error);
+                    placementError = placementError ? new Error(placementError.message + ' ' + historyError.message) : historyError;
+                    throw placementError;
+                }
+            }
         }
-
-    }, { commandName: isSelectionOnly ? "Restore Selection FromPS" : "Place Back FromPS/ToPS" });
+    };
+    try {
+        await core.executeAsModal(place, { commandName: isSelectionOnly ? "Restore Selection FromPS" : "Place Back FromPS/ToPS" });
+    } catch (error) {
+        throw placementError || photoshopError(stage, error);
+    }
+    if (placementError) throw placementError;
     return registration;
 }
 
@@ -1477,109 +1494,81 @@ async function readAlignmentReference(file, capture, targetDoc) {
 }
 
 /**
- * Places an image into a temporary large document to prevent downscaling,
- * rasterizes it at 100% resolution, converts it to a Smart Object,
- * and duplicates it back to the target document.
+ * Opens the native pixel canvas, then copies the image as an editable Smart Object.
  * 
- * @param {string} fileToken - File path or token for the image
+ * @param {object} file - UXP file entry for the image
  * @param {object} bounds - Target bounds in the destination document
  * @param {object} targetDoc - The destination Photoshop document object
  * @param {object} capture - Bounds of the saved source without upload padding
  * @param {object|null} registrationInput - Saved source file and selection bounds
  */
-async function placeAsEditableSmartObject(fileToken, bounds, targetDoc, capture, registrationInput) {
-    const { app, action } = require("photoshop");
-
-    console.log("Creating temporary document for high-res Smart Object placement...");
+async function placeAsEditableSmartObject(file, bounds, targetDoc, capture, registrationInput) {
     let tempDoc = null;
+    let stage = '读取对齐参考图失败';
 
     try {
         const source = await readAlignmentReference(registrationInput?.sourceFile, capture, targetDoc);
-        // Create an 8000x8000 temporary document
-        tempDoc = await app.documents.add({
-            width: 8000,
-            height: 8000,
-            resolution: 72,
-            mode: "RGBColorMode",
-            fill: "transparent"
-        });
+        stage = '打开候选图失败';
+        tempDoc = await app.open(file);
+        const { width, height } = tempDoc;
+        stage = '候选图像素比例校验失败';
+        const nativeScale = uniformScale(width, height, bounds);
 
-        // Step 1: Place Event (will be 100% scale because canvas is huge)
-        await action.batchPlay([
-            {
-                _obj: "placeEvent",
-                null: {
-                    _path: fileToken,
-                    _kind: "local"
-                }
-            }
-        ], { synchronousExecution: true });
-
-        // Step 2: Rasterize (Bakes at 100% resolution)
-        await action.batchPlay([
-            {
-                _obj: "rasterizeLayer",
-                _target: [
-                    { _ref: "layer", _enum: "ordinal", _value: "targetEnum" }
-                ]
-            }
-        ], { synchronousExecution: true });
-
+        stage = '转换候选图为智能对象失败';
+        if (tempDoc.mode !== constants.DocumentMode.RGB) {
+            await tempDoc.changeMode(constants.ChangeMode.RGB);
+        }
+        const imageLayer = tempDoc.activeLayers[0];
+        if (!imageLayer) throw new Error('候选图没有可回填的图层。');
+        const imagePixels = imageLayer.boundsNoEffects;
+        if (imagePixels.right <= imagePixels.left || imagePixels.bottom <= imagePixels.top) {
+            throw new Error('候选图没有可回填的像素。');
+        }
         let registration = null;
-        if (source) {
+        // Photoshop trims transparent margins from the alignment sample.
+        if (source && imagePixels.left === 0 && imagePixels.top === 0 && imagePixels.right === width && imagePixels.bottom === height) {
             try {
-                const placed = tempDoc.activeLayers[0];
-                const native = placed.boundsNoEffects;
-                // Preserve the original ratio check before fitting a correction.
-                uniformScale(native.right - native.left, native.bottom - native.top, bounds);
-                const result = await getAlignmentSample(tempDoc, placed);
+                const result = await getAlignmentSample(tempDoc, imageLayer);
                 registration = registerResult(source, result, capture, bounds, registrationInput.selection);
             } catch (error) {
                 console.warn('Could not register result:', error);
             }
         }
 
-        // Step 3: Convert to Smart Object
-        await action.batchPlay([
-            {
-                _obj: "newPlacedLayer"
-            }
-        ], { synchronousExecution: true });
-
-        // Step 4: Duplicate the Smart Object to the original document
-        // CRITICAL BUG FIX: If the target document has an active selection, Photoshop will
-        // automatically try to center the duplicated layer on that selection, throwing off
-        // our absolute coordinate calculations later. We must deselect in the target document first.
-
-        targetDoc.activeLayers = []; // Safety clear
-        try {
-            // Activate the target document briefly to clear its selection
-            app.activeDocument = targetDoc;
-            if (targetDoc.selection) {
-                await targetDoc.selection.deselect();
-            }
-            // Switch back to temp document for the duplicate operation
-            app.activeDocument = tempDoc;
-
-            console.log("Cleared selection in target document to prevent duplicate auto-centering.");
-        } catch (e) {
-            // No selection existed, or failed. Ignore.
-            console.log("No selection to clear, or error clearing:", e);
-        }
-
+        await playPlacementCommand({ _obj: "newPlacedLayer" });
         const smartObjectLayer = tempDoc.activeLayers[0];
+        if (smartObjectLayer?.kind !== "smartObject") {
+            throw new Error('Photoshop 未创建智能对象。');
+        }
+        smartObjectLayer.name = tempDoc.name.replace(/\.[^.]+$/, '');
+        const pixels = smartObjectLayer.boundsNoEffects;
+
+        stage = '复制候选图到原文档失败';
+        // Deselect in the target document before duplicating the layer.
+        app.activeDocument = targetDoc;
+        targetDoc.activeLayers = [];
+        if (targetDoc.selection?.bounds) await targetDoc.selection.deselect();
+        app.activeDocument = tempDoc;
         const duplicatedLayer = await smartObjectLayer.duplicate(targetDoc);
 
-        // Step 5: Close temp doc without saving
+        stage = '关闭候选图临时文档失败';
         await tempDoc.closeWithoutSaving();
-        tempDoc = null; // Mark as closed
+        tempDoc = null;
 
-        // Step 6: Select the duplicated layer in the target document
+        stage = '定位或缩放回填图层失败';
         app.activeDocument = targetDoc;
         targetDoc.activeLayers = [duplicatedLayer];
 
-        // Step 7: Calculate Transformation bounds
-        const dimensions = await transformLayerToBounds(duplicatedLayer, registration?.bounds || bounds, bounds);
+        const frame = registration?.bounds || bounds;
+        const scale = nativeScale * frame.width / bounds.width;
+        // Preserve the offset of visible pixels within the original canvas, including alpha margins.
+        const pixelBounds = {
+            left: frame.left + (frame.width - width * scale) / 2 + pixels.left * scale,
+            top: frame.top + (frame.height - height * scale) / 2 + pixels.top * scale,
+            width: (pixels.right - pixels.left) * scale,
+            height: (pixels.bottom - pixels.top) * scale
+        };
+        const dimensions = await transformLayerToBounds(duplicatedLayer, pixelBounds, { ratioValidated: true });
 
         return {
             placedImageWidth: dimensions.width,
@@ -1588,18 +1577,16 @@ async function placeAsEditableSmartObject(fileToken, bounds, targetDoc, capture,
         };
 
     } catch (error) {
-        console.error("Error in placeAsEditableSmartObject:", error);
-
-        // Cleanup temp doc on error
+        throw photoshopError(stage, error);
+    } finally {
         if (tempDoc) {
             try {
                 await tempDoc.closeWithoutSaving();
+                app.activeDocument = targetDoc;
             } catch (closeErr) {
                 console.warn("Failed to clean up temp document:", closeErr);
             }
         }
-
-        throw error;
     }
 }
 
@@ -1716,12 +1703,10 @@ async function applySmartObjectNativeMask(parentDoc) {
  * Scale a layer uniformly and center it in matching target bounds; reject mismatches.
  * @param {object} layer - The layer to transform
  * @param {object} bounds - The target bounds {left, top, width, height}
- * @param {object} nominalBounds - Original frame used to check the response aspect ratio
+ * @param {object} [options] - Whether the aspect ratio was validated from the source canvas
  * @returns {Promise<{width: number, height: number}>} Original native dimensions of the layer before transform
  */
-async function transformLayerToBounds(layer, bounds, nominalBounds = bounds) {
-    const { action } = require("photoshop");
-
+async function transformLayerToBounds(layer, bounds, { ratioValidated = false } = {}) {
     const layerBounds = layer.bounds;
     const currentWidth = layerBounds.right - layerBounds.left;
     const currentHeight = layerBounds.bottom - layerBounds.top;
@@ -1729,11 +1714,14 @@ async function transformLayerToBounds(layer, bounds, nominalBounds = bounds) {
     console.log(`Layer native bounds: w=${currentWidth}, h=${currentHeight}`);
     console.log(`Target bounds: w=${bounds.width}, h=${bounds.height}`);
 
-    const scale = uniformScale(currentWidth, currentHeight, nominalBounds) * (bounds.width / nominalBounds.width);
+    if (currentWidth <= 0 || currentHeight <= 0) throw new Error('Photoshop 返回的回填图层没有有效的像素边界。');
+    const scale = ratioValidated
+        ? Math.min(bounds.width / currentWidth, bounds.height / currentHeight)
+        : uniformScale(currentWidth, currentHeight, bounds);
 
     // Step 1: Scale
-    await action.batchPlay([
-        {
+    if (scale !== 1) {
+        await playPlacementCommand({
             _obj: "transform",
             _target: [{ _ref: "layer", _enum: "ordinal", _value: "targetEnum" }],
             freeTransformCenterState: {
@@ -1743,10 +1731,9 @@ async function transformLayerToBounds(layer, bounds, nominalBounds = bounds) {
             width: { _unit: "percentUnit", _value: scale * 100 },
             height: { _unit: "percentUnit", _value: scale * 100 },
             interfaceIconFrameDimmed: { _enum: "interpolationType", _value: "bicubic" }
-        }
-    ], { synchronousExecution: true });
-
-    console.log(`Scaled uniformly to ${(scale * 100).toFixed(1)}%`);
+        });
+        console.log(`Scaled uniformly to ${(scale * 100).toFixed(1)}%`);
+    }
 
     // Step 2: Move
     const scaledBounds = layer.bounds;
@@ -1756,17 +1743,15 @@ async function transformLayerToBounds(layer, bounds, nominalBounds = bounds) {
     console.log(`Moving by: deltaX=${deltaX}, deltaY=${deltaY}`);
 
     if (Math.abs(deltaX) > 0.5 || Math.abs(deltaY) > 0.5) {
-        await action.batchPlay([
-            {
-                _obj: "move",
-                _target: [{ _ref: "layer", _enum: "ordinal", _value: "targetEnum" }],
-                to: {
-                    _obj: "offset",
-                    horizontal: { _unit: "pixelsUnit", _value: deltaX },
-                    vertical: { _unit: "pixelsUnit", _value: deltaY }
-                }
+        await playPlacementCommand({
+            _obj: "move",
+            _target: [{ _ref: "layer", _enum: "ordinal", _value: "targetEnum" }],
+            to: {
+                _obj: "offset",
+                horizontal: { _unit: "pixelsUnit", _value: deltaX },
+                vertical: { _unit: "pixelsUnit", _value: deltaY }
             }
-        ], { synchronousExecution: true });
+        });
     }
 
     return {

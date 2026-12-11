@@ -178,7 +178,7 @@ async function key(config=connection) {
 async function client(config=connection) { return new MediaClient(await key(config),fetch,config,fileUtils.base64ToArrayBuffer); }
 async function withBusy(fn) {
   if (busy) return; busy = true; refresh();
-  try { await fn(); } catch (error) { status(error.message || '操作失败，请检查设置后重试。', true); }
+  try { await fn(); } catch (error) { status(error?.message || '操作失败，请检查设置后重试。', true); }
   finally { busy = false; refresh(); }
 }
 async function download(source) {
@@ -192,6 +192,20 @@ async function download(source) {
   if (!type.startsWith('image/')) throw new Error('结果地址没有返回图片，请核对平台返回格式。');
   return { buffer: await response.arrayBuffer(), ext: /jpeg/.test(type) ? 'jpg' : /webp/.test(type) ? 'webp' : 'png' };
 }
+function resultError(stage, error) {
+  const detail = typeof error === 'string' ? error : error?.message;
+  return new Error(detail ? stage + '：' + detail : stage + '。');
+}
+async function writeTemporaryResult(buffer, ext) {
+  try {
+    const folder = await fs.getTemporaryFolder();
+    const file = await folder.createFile('result-' + Date.now() + '.' + ext, { overwrite: true });
+    await file.write(buffer, { format: storage.formats.binary });
+    return { folder, file };
+  } catch (error) {
+    throw resultError('写入候选图临时文件失败', error);
+  }
+}
 async function importImage() {
   if (!capture || !job || !job.source) throw new Error('本次选区不可恢复。请保存结果后手动导入 PS。');
   if (job.imported) throw new Error('此结果已导入。结束任务记录后可再次生成。');
@@ -200,10 +214,8 @@ async function importImage() {
   if (doc.width !== capture.documentWidth || doc.height !== capture.documentHeight) throw new Error('原画布尺寸已变化，请保存结果后手动导入，避免错位。');
   const { buffer, ext } = await download(job.source);
   if (!buffer.byteLength || buffer.byteLength > 60 * 1024 * 1024) throw new Error('图片为空或超过 60MB。');
-  const folder = await fs.getTemporaryFolder();
-  const file = await folder.createFile('lk888-' + Date.now() + '.' + ext, { overwrite: true });
-  await file.write(buffer, { format: storage.formats.binary });
-  await ps.placeBack('editableSo', fs.createSessionToken(file), capture.bounds, capture.maskData, { enabled: false, skipImageBlur: true });
+  const { file } = await writeTemporaryResult(buffer, ext);
+  await ps.placeBack('editableSo', file, capture.bounds, capture.maskData, { enabled: false, skipImageBlur: true });
   job.imported = true; if(job.tasks){const task=job.tasks.find(t=>t.id===job.taskId);if(task)task.imported=true;} saveJob();
   status('已添加独立图层与原选区蒙版。Ctrl+Z 可撤销。');
   // Permit a new run after a successful import, keep the result available until then.
@@ -310,12 +322,18 @@ async function openHistory(id){
 }
 async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data.jobId),task=record?.tasks.find(t=>t.id===data.taskId),result=task?.results[data.index];if(!result)throw new Error('结果不存在。');
  if(data.type==='import')status('正在回填到原选区…');
- const {buffer,ext}=await download(result.source);
+ let image;
+ try { image = await download(result.source); }
+ catch (error) { throw resultError('读取候选图失败', error); }
+ const {buffer,ext}=image;
  if(data.type==='save'){const file=await fs.getFileForSaving('AI-'+task.id+'-'+(data.index+1)+'.'+ext,{types:[ext]});if(file){await file.write(buffer,{format:storage.formats.binary});status('已保存原图。');}return;}
- const region=await restoreCapture(record.captureRef),doc=app.activeDocument;
+ let region;
+ try { region = await restoreCapture(record.captureRef); }
+ catch (error) { throw resultError('无法读取本机保存的原选区和蒙版，可保存原图后手动导入', error); }
+ const doc=app.activeDocument;
  if(!doc || doc.id!==region.context.documentId || doc.name!==region.context.documentName)throw new Error('请切回任务对应的原文档，再点击结果图片。');
  if(doc.width!==region.documentWidth || doc.height!==region.documentHeight)throw new Error('原画布尺寸已改变，请保存原图后手动导入。');
- const folder=await fs.getTemporaryFolder(),file=await folder.createFile('result-'+Date.now()+'.'+ext,{overwrite:true});await file.write(buffer,{format:storage.formats.binary});
+ const {folder,file}=await writeTemporaryResult(buffer,ext);
  let sourceFile, registration;
  const selection = region.context.originalBounds;
  try {
@@ -330,7 +348,7 @@ async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data
      }
    }
    registration = await ps.placeBack(
-     'editableSo', fs.createSessionToken(file), region.bounds, region.maskData,
+     'editableSo', file, region.bounds, region.maskData,
      {enabled: false, skipImageBlur: true, imageBounds: record.imageBounds},
      {sourceFile: referenceFile, selection, documentId: doc.id, documentWidth: region.documentWidth, documentHeight: region.documentHeight}
    );
@@ -341,7 +359,8 @@ async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data
    }
  }
  result.imported = true;
- queue.save();
+ try { queue.save(); }
+ catch (error) { throw resultError('图层已回填，但未能保存任务状态', error); }
  if (registration?.adjusted) status('已按原图结构校正缩放和位置，并添加图层。');
  else if (registration) status('已核对原图结构并按原位添加图层。');
  else status('已按任务坐标添加图层。对应结构不足，无法确认对齐，可在 Photoshop 中微调。');
