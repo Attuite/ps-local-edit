@@ -1,6 +1,26 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {generationFrame, uniformScale} = require('../plugin/image-geometry');
+const {generationFrame, planUploadFrame, uniformScale} = require('../plugin/image-geometry');
+
+test('real context shifts inward at edges and covers exactly the available pixels', () => {
+ const target=generationFrame(300,200,'lk888','banana-2.1','original');
+ for(const [left,top,w,h,x,y] of [
+  [100,100,500,400,92,94], [2,1,500,400,0,0], [200,200,500,400,184,188],
+  [0,0,300,200,-8,-6], [3,1,308,202,-5,-5]
+ ]){
+  const crop={left,top,width:300,height:200};
+  const {frame,imageBounds,strips}=planUploadFrame(target,crop,w,h);
+  assert.deepEqual(imageBounds,{left:x,top:y,width:316,height:212});
+  assert.equal(frame.left+x,left);assert.equal(frame.top+y,top);
+  const rects=[{left,top,right:left+300,bottom:top+200},...strips];
+  for(const [i,r] of rects.entries()){
+   assert.ok(r.left>=Math.max(0,x) && r.top>=Math.max(0,y));
+   assert.ok(r.right<=Math.min(w,x+316) && r.bottom<=Math.min(h,y+212));
+   for(const s of rects.slice(0,i))assert.ok(r.right<=s.left || s.right<=r.left || r.bottom<=s.top || s.bottom<=r.top);
+  }
+  assert.equal(rects.reduce((n,r)=>n+(r.right-r.left)*(r.bottom-r.top),0),Math.min(w,316)*Math.min(h,212));
+ }
+});
 
 test('Banana input padding matches actual output pixels without stretching the source', () => {
  const frame = generationFrame(2022,1348,'lk888','banana-2','original');

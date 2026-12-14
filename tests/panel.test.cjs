@@ -14,7 +14,13 @@ function harness({ switchDocument = false, submissionFails = false, jobs = [], s
   const bounds = { left: 120, top: 90, right: 420, bottom: 290, width: 300, height: 200 };
   const mask = { width: 300, height: 200, components: 1, imageData: new Uint8Array(60000) };
   const capture = { bounds, maskData: mask, context: { documentId: 12, documentName: 'sample.psd', originalBounds: { left: 150, top: 120, right: 350, bottom: 240 } }, imageData: { sourceBounds: bounds, imageData: { width: 300, height: 200, components:4,getData:async()=>new Uint8Array(300*200*4), dispose() {} } } };
-  const ps = { captureSelection: async () => capture, placeBack: async (...args) => calls.push(args) };
+  const ps = {
+    captureSelection: async () => capture,
+    readUploadContext: async (_,strips) => strips.map(({left,top,right,bottom})=>({
+      left,top,width:right-left,height:bottom-top,data:'data:image/png;base64,YQ=='
+    })),
+    placeBack: async (...args) => calls.push(args)
+  };
   const dataFiles=new Map(Object.entries(snapshots));const folder={createFile:async name=>({write:async value=>dataFiles.set(name,value)}),getEntry:async name=>({read:async()=>dataFiles.get(name)})};
   const storage = { formats: { binary: 'binary' }, secureStorage: { getItem: async () => new Uint8Array(Buffer.from('test-key')) }, localFileSystem: { getDataFolder:async()=>folder,getTemporaryFolder: async () => ({ createFile: async () => ({ write: async value => writes.push(value) }) }), createSessionToken: () => 'session-token' } };
   const fetch = async (url, options) => {
@@ -161,6 +167,21 @@ test('upload bridge rejects a distorted frame before a paid generation request',
  await h.nodes['input-webview'].message({data:{type:'uploadsPrepared',requestId:request.requestId,images:[{data:'data:image/png;base64,YQ==',width:150,height:100}]}});
  await submission;
  assert.equal(h.requests.length,0);assert.match(h.nodes.status.textContent,/比例已改变/);
+});
+
+test('upload near a document edge shifts the frame, preserving the original crop and mask',async()=>{
+ const h=harness();await h.ready();
+ Object.assign(h.capture.bounds,{top:2,bottom:202});
+ Object.assign(h.capture.context.originalBounds,{top:32,bottom:152});
+ await h.nodes.generate.click();await h.ready();
+ const record=JSON.parse(h.local.get('lk888-jobs'))[0];
+ assert.deepEqual(record.imageBounds,{left:112,top:0,width:316,height:212});
+ assert.match(h.requests[0].prompt,/38,32,238,152/);
+ assert.doesNotMatch(h.requests[0].prompt,/空白补边|其余图片/);
+ assert.equal(h.requests[0].params.images.length,1);
+ const snapshot=JSON.parse(h.dataFiles.get(record.captureRef+'.json'));
+ assert.equal(snapshot.bounds.top,2);
+ assert.equal(snapshot.mask.height,200);
 });
 
 test('history retains padding placement while the original mask and snapshot stay unchanged',async()=>{

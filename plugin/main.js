@@ -6,7 +6,7 @@ const { MODELS, NANO_BANANA_3, MediaClient, imageSources, unwrap, DEFAULT_CONNEC
 const { TaskQueue, POLL_INTERVAL_MS }=require('./task-queue');
 const { pngRGBA }=require('./png');
 const {MAX_UPLOAD_BYTES,MAX_REFERENCE_BYTES,imageBytes}=require('./upload-image');
-const {RATIOS,generationFrame}=require('./image-geometry');
+const {RATIOS,generationFrame,planUploadFrame}=require('./image-geometry');
 let uploadRequest=null,uploadSequence=0;
 async function prepareUploads(images,frame){
  const prepared=images.map(data=>({data})),indices=[];
@@ -258,6 +258,9 @@ function tasksUI(){
 function navigatePage(page){pageName=page;show('editor',page!=='settings');show('settings',page==='settings');show('selection-tools',page!=='settings','flex');$('settings-toggle').textContent=page==='settings'?'返回':'设置';tasksUI();}
 async function snapshot(id){const folder=await fs.getDataFolder(),meta=await folder.createFile(id+'.json',{overwrite:true}),mask=await folder.createFile(id+'.bin',{overwrite:true});const bytes=capture.maskData.imageData;await mask.write(bytes.buffer?bytes.buffer.slice(bytes.byteOffset||0,(bytes.byteOffset||0)+bytes.byteLength):bytes,{format:storage.formats.binary});await meta.write(JSON.stringify({bounds:capture.bounds,context:capture.context,documentWidth:capture.documentWidth,documentHeight:capture.documentHeight,sourceImage,references,mask:{width:capture.maskData.width,height:capture.maskData.height,components:1,sourceBounds:capture.maskData.sourceBounds}}));}
 async function restoreCapture(id){const folder=await fs.getDataFolder(),meta=JSON.parse(await(await folder.getEntry(id+'.json')).read()),bytes=await(await folder.getEntry(id+'.bin')).read({format:storage.formats.binary});return {...meta,maskData:{...meta.mask,imageData:new Uint8Array(bytes)}};}
+function encodeCapture(width,height,pixels,components){
+ return 'data:image/png;base64,'+fileUtils.arrayBufferToBase64(pngRGBA(width,height,pixels,components));
+}
 async function generate(){
  const prompt=$('prompt').value.trim();if(!prompt)throw new Error('请填写修改要求。');
  if(!capture || !sourceImage)await readSelection();$('prompt').value=prompt;
@@ -275,14 +278,22 @@ async function generate(){
   if(quality!=='auto')params.image_size=quality;
  }
  const existing=queue.jobs.find(j=>j.id===selectedJobId);const id=existing?.state==='draft'?existing.id:'region-'+Date.now(),region=capture.context.originalBounds,b=capture.bounds;
- const frame=generationFrame(b.width,b.height,connection.protocol,model,ratio,quality);
+ const doc=app.activeDocument;
+ if(doc.width!==capture.documentWidth || doc.height!==capture.documentHeight || doc.name!==capture.context.documentName)throw new Error('原文档或画布尺寸已改变，请重新读取选区。');
+ const target=generationFrame(b.width,b.height,connection.protocol,model,ratio,quality);
+ const {frame,imageBounds,strips}=planUploadFrame(target,b,doc.width,doc.height);
  Object.assign(params,frame.params);
- const originals=[sourceImage,...references.map(r=>r.data)],uploads=await prepareUploads(originals,frame);
+ if(strips.length)status('正在读取原图周边画面…');
+ const parts=await ps.readUploadContext(capture,strips,encodeCapture);
+ const context=parts.map(part=>({...part,left:part.left-imageBounds.left,top:part.top-imageBounds.top}));
+ const hasPadding=b.width*b.height+parts.reduce((area,p)=>area+p.width*p.height,0)<frame.width*frame.height;
+ const originals=[sourceImage,...references.map(r=>r.data)],uploads=await prepareUploads(originals,{...frame,context});
  const scale=uploads[0].width/frame.width;
- const coordinates=[(region.left-b.left+frame.left)*scale,(region.top-b.top+frame.top)*scale,(region.right-b.left+frame.left)*scale,(region.bottom-b.top+frame.top)*scale].map(Math.round);
+ const coordinates=[region.left-imageBounds.left,region.top-imageBounds.top,region.right-imageBounds.left,region.bottom-imageBounds.top].map(value=>Math.round(value*scale));
  await snapshot(id);
- const record={id,title:existing?.state==='draft'?existing.title:'局部改图 '+(Math.max(0,...queue.jobs.map(j=>j.number||0))+1),number:existing?.state==='draft'?existing.number:Math.max(0,...queue.jobs.map(j=>j.number||0))+1,quality,ratio,model,prompt,count:Math.max(1,Math.min(4,parseInt($('count').value||'1',10)||1)),createdAt:Date.now(),captureWidth:b.width,captureHeight:b.height,captureRef:id,tasks:[],state:'submitting',instruction:'编辑图片1，保持完整画布宽高比例、构图与主体位置，保留空白补边，不裁剪画布，保持未修改区域的柱子、墙角等结构位置不变。修改范围相对像素坐标：'+coordinates.join(',')+'。其余图片按编号作为参考。修改要求：'+prompt};
- record.imageBounds={left:b.left-frame.left,top:b.top-frame.top,width:frame.width,height:frame.height};
+ const instruction='编辑图片1，保持完整画布宽高比例、构图与主体位置，'+(hasPadding?'保留空白补边，':'')+'不裁剪画布，保持未修改区域的柱子、墙角等结构位置不变。修改范围相对像素坐标：'+coordinates.join(',')+'。'+(references.length?'其余图片按编号作为参考。':'')+'修改要求：'+prompt;
+ const record={id,title:existing?.state==='draft'?existing.title:'局部改图 '+(Math.max(0,...queue.jobs.map(j=>j.number||0))+1),number:existing?.state==='draft'?existing.number:Math.max(0,...queue.jobs.map(j=>j.number||0))+1,quality,ratio,model,prompt,count:Math.max(1,Math.min(4,parseInt($('count').value||'1',10)||1)),createdAt:Date.now(),captureWidth:b.width,captureHeight:b.height,captureRef:id,tasks:[],state:'submitting',instruction};
+ record.imageBounds=imageBounds;
  record.outputParams={...params};record.uploadWidth=uploads[0].width;record.uploadHeight=uploads[0].height;
  record.connection={...connection};
  const previousJobId=selectedJobId;
@@ -381,8 +392,7 @@ async function readSelection() {
       throw new Error('选区包含空白边界，暂时无法准确对齐。请换用图片内部的选区。');
     }
     const pixels=await imageData.getData({chunky:true});
-    const encoded=pngRGBA(imageData.width,imageData.height,pixels,imageData.components);
-    image='data:image/png;base64,'+fileUtils.arrayBufferToBase64(encoded);
+    image=encodeCapture(imageData.width,imageData.height,pixels,imageData.components);
     if(queue && queue.jobs.find(job=>job.id===selectedJobId)?.state!=='draft')await newDraft();
     if(fs.getDataFolder){
       const folder=await fs.getDataFolder();

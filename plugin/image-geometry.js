@@ -35,10 +35,41 @@ function generationFrame(width, height, protocol, model, selected, quality = 'au
   params:protocol === 'openai' ? {size:option.value} : {aspect_ratio:option.value}};
 }
 
+// Keep the entire saved crop. For an oversized frame, keep the entire
+// document instead, sharing any unavoidable padding between its two edges.
+function planUploadFrame(frame, capture, docWidth, docHeight) {
+ positiveDimensions(docWidth, docHeight);
+ const origin = (start, offset, size, limit) => {
+  const gap = limit - size;
+  return Math.max(Math.min(0, gap), Math.min(start - offset, Math.max(0, gap)));
+ };
+ const left = origin(capture.left, frame.left, frame.width, docWidth);
+ const top = origin(capture.top, frame.top, frame.height, docHeight);
+ const x0 = Math.max(0, left), y0 = Math.max(0, top);
+ const x1 = Math.min(docWidth, left + frame.width), y1 = Math.min(docHeight, top + frame.height);
+ const right = capture.left + capture.width, bottom = capture.top + capture.height;
+ if (capture.left < x0 || capture.top < y0 || right > x1 || bottom > y1) {
+  throw new Error('原选区超出当前画布，请重新读取选区。');
+ }
+ const strips = [];
+ function add(left, top, right, bottom) {
+  if (right > left && bottom > top) strips.push({left, top, right, bottom});
+ }
+ add(x0, y0, x1, capture.top);
+ add(x0, bottom, x1, y1);
+ add(x0, capture.top, capture.left, bottom);
+ add(right, capture.top, x1, bottom);
+ return {
+  imageBounds: {left, top, width:frame.width, height:frame.height},
+  frame: {...frame, left:capture.left-left, top:capture.top-top},
+  strips
+ };
+}
+
 function uniformScale(width, height, bounds) {
  positiveDimensions(width, height);
  positiveDimensions(bounds.width, bounds.height);
  return Math.min(bounds.width / width, bounds.height / height);
 }
 
-module.exports = {RATIOS, generationFrame, uniformScale};
+module.exports = {RATIOS, generationFrame, planUploadFrame, uniformScale};

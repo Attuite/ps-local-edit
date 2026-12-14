@@ -482,36 +482,7 @@ async function captureSelection(sourceMode, viaTempDocCreation, fullDocMask = fa
         } else {
             console.log("Using traditional getPixels method for capture...");
 
-            // Determine if the document requires 8-bit depth or sRGB profile conversion
-            const isHighBitDepth = doc.bitsPerChannel === 16 ||
-                                   doc.bitsPerChannel === 32 ||
-                                   String(doc.bitsPerChannel).includes('16') ||
-                                   String(doc.bitsPerChannel).includes('32');
-
-            const profileName = (doc.colorProfileName || '').toLowerCase();
-            const isWideGamutOrCustom = profileName.includes('prophoto') ||
-                                        profileName.includes('adobe rgb') ||
-                                        profileName.includes('display p3') ||
-                                        profileName.includes('dci-p3') ||
-                                        profileName.includes('wide gamut');
-
-            const pixelOptions = {
-                documentID: doc.id,
-                sourceBounds: expandedBounds,
-                components: 4,
-                applyAlpha: true
-            };
-
-            if (isHighBitDepth) {
-                console.log(`[Capture] High bit depth detected (${doc.bitsPerChannel}). Enforcing componentSize: 8.`);
-                pixelOptions.componentSize = 8;
-            }
-
-            if (isWideGamutOrCustom) {
-                console.log(`[Capture] Wide gamut profile detected (${doc.colorProfileName}). Enforcing sRGB conversion.`);
-                pixelOptions.colorSpace = 'RGB';
-                pixelOptions.colorProfile = 'sRGB IEC61966-2.1';
-            }
+            const pixelOptions = capturePixelOptions(doc, expandedBounds);
 
             if (sourceMode === 'copyMerged') {
                 // Get merged (composite) pixels
@@ -548,6 +519,50 @@ async function captureSelection(sourceMode, viaTempDocCreation, fullDocMask = fa
             context
         };
     }, { commandName: "Capture Selection" });
+}
+
+// Use the same bit depth and profile for the saved crop and its surroundings.
+function capturePixelOptions(doc, sourceBounds) {
+    const options = {documentID: doc.id, sourceBounds, components: 4, applyAlpha: true};
+    if (/16|32/.test(String(doc.bitsPerChannel))) options.componentSize = 8;
+    if (/prophoto|adobe rgb|display p3|dci-p3|wide gamut/i.test(doc.colorProfileName || '')) {
+        options.colorSpace = 'RGB';
+        options.colorProfile = 'sRGB IEC61966-2.1';
+    }
+    return options;
+}
+
+// Read only the additional strips. A history entry may be resubmitted after
+// the center has been edited, so never replace the saved center with live pixels.
+async function readUploadContext(capture, strips, encode) {
+    if (!strips.length) return [];
+    return core.executeAsModal(async () => {
+        const doc = app.activeDocument;
+        if (!doc || doc.id !== capture.context.documentId || doc.name !== capture.context.documentName ||
+            doc.width !== capture.documentWidth || doc.height !== capture.documentHeight) {
+            throw new Error('原文档或画布尺寸已改变，请重新读取选区。');
+        }
+        const parts = [];
+        for (const strip of strips) {
+            const {imageData, sourceBounds} = await imaging.getPixels(capturePixelOptions(doc, strip));
+            if (!imageData) continue;
+            try {
+                const {width, height, components} = imageData;
+                if (!width || !height) continue;
+                // Photoshop can trim transparent margins. Never stretch the remainder.
+                const {left, top} = sourceBounds || strip;
+                if (left < strip.left || top < strip.top || left + width > strip.right || top + height > strip.bottom ||
+                    (!sourceBounds && (width !== strip.right-strip.left || height !== strip.bottom-strip.top))) {
+                    throw new Error('无法确定选区周边像素的位置，请重新读取选区。');
+                }
+                const pixels = await imageData.getData({chunky:true});
+                parts.push({left, top, width, height, data:encode(width, height, pixels, components)});
+            } finally {
+                imageData.dispose();
+            }
+        }
+        return parts;
+    }, {commandName: '读取选区周边画面'});
 }
 
 /**
@@ -1787,6 +1802,7 @@ module.exports = {
     hasActiveSelection,
     getSelectionBounds,
     captureSelection,
+    readUploadContext,
     imageDataToDataURL,
     placeBack,
     getActiveLayerInfo,
