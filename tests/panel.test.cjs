@@ -140,7 +140,7 @@ test('upload preflight scales model coordinates while preserving the original sn
  await h.nodes['input-webview'].message({data:{type:'uploadsPrepared',requestId:request.requestId,images:[{data:compressed,width:158,height:106}]}});
  await submission;
  assert.equal(h.requests.length,1);assert.equal(h.requests[0].params.images[0],compressed);assert.equal(h.requests[0].params.images[1],'data:image/png;base64,Yg==');
- assert.match(h.requests[0].prompt,/19,18,119,78/);
+ assert.equal(h.requests[0].prompt,'编辑图片1，保持完整画布宽高比例、构图与主体位置，修改范围相对像素坐标：19,18,119,78。其余图片按编号作为参考。修改要求：保持构图');
  assert.equal(h.requests[0].params.aspectRatio,'3:2');
  const saved=JSON.parse(h.local.get('lk888-jobs'))[0];
  assert.deepEqual(saved.imageBounds,{left:112,top:84,width:316,height:212});
@@ -176,8 +176,7 @@ test('upload near a document edge shifts the frame, preserving the original crop
  await h.nodes.generate.click();await h.ready();
  const record=JSON.parse(h.local.get('lk888-jobs'))[0];
  assert.deepEqual(record.imageBounds,{left:112,top:0,width:316,height:212});
- assert.match(h.requests[0].prompt,/38,32,238,152/);
- assert.doesNotMatch(h.requests[0].prompt,/空白补边|其余图片/);
+ assert.equal(h.requests[0].prompt,'编辑图片1，保持完整画布宽高比例、构图与主体位置，修改范围相对像素坐标：38,32,238,152。其余图片按编号作为参考。修改要求：改成红色');
  assert.equal(h.requests[0].params.images.length,1);
  const snapshot=JSON.parse(h.dataFiles.get(record.captureRef+'.json'));
  assert.equal(snapshot.bounds.top,2);

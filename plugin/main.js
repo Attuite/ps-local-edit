@@ -286,12 +286,11 @@ async function generate(){
  if(strips.length)status('正在读取原图周边画面…');
  const parts=await ps.readUploadContext(capture,strips,encodeCapture);
  const context=parts.map(part=>({...part,left:part.left-imageBounds.left,top:part.top-imageBounds.top}));
- const hasPadding=b.width*b.height+parts.reduce((area,p)=>area+p.width*p.height,0)<frame.width*frame.height;
  const originals=[sourceImage,...references.map(r=>r.data)],uploads=await prepareUploads(originals,{...frame,context});
  const scale=uploads[0].width/frame.width;
  const coordinates=[region.left-imageBounds.left,region.top-imageBounds.top,region.right-imageBounds.left,region.bottom-imageBounds.top].map(value=>Math.round(value*scale));
  await snapshot(id);
- const instruction='编辑图片1，保持完整画布宽高比例、构图与主体位置，'+(hasPadding?'保留空白补边，':'')+'不裁剪画布，保持未修改区域的柱子、墙角等结构位置不变。修改范围相对像素坐标：'+coordinates.join(',')+'。'+(references.length?'其余图片按编号作为参考。':'')+'修改要求：'+prompt;
+ const instruction='编辑图片1，保持完整画布宽高比例、构图与主体位置，修改范围相对像素坐标：'+coordinates.join(',')+'。其余图片按编号作为参考。修改要求：'+prompt;
  const record={id,title:existing?.state==='draft'?existing.title:'局部改图 '+(Math.max(0,...queue.jobs.map(j=>j.number||0))+1),number:existing?.state==='draft'?existing.number:Math.max(0,...queue.jobs.map(j=>j.number||0))+1,quality,ratio,model,prompt,count:Math.max(1,Math.min(4,parseInt($('count').value||'1',10)||1)),createdAt:Date.now(),captureWidth:b.width,captureHeight:b.height,captureRef:id,tasks:[],state:'submitting',instruction};
  record.imageBounds=imageBounds;
  record.outputParams={...params};record.uploadWidth=uploads[0].width;record.uploadHeight=uploads[0].height;
