@@ -13,50 +13,48 @@ button:disabled{opacity:.55;cursor:default}
 #gallery:not([hidden]){display:flex;flex-direction:column;gap:7px}
 nav{display:flex;align-items:center;gap:5px}
 input{flex:1;width:0}
-#grid{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-content:start}
+#grid{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:grid;grid-auto-rows:108px;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-content:start}
 .card{padding:3px;font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .card[aria-current=true]{border-color:#aed3ff;background:#344b62;color:#d7ebff}
-.thumb{display:flex;align-items:center;justify-content:center;height:85px;background:#202020;color:#aaa;margin-bottom:3px;border-radius:2px}
+.thumb{display:flex;align-items:center;justify-content:center;height:82px;background:#202020;color:#aaa;margin-bottom:3px;border-radius:2px}
 canvas{width:100%;height:100%;object-fit:contain}
 </style></head><body>
 <button id="toggle" aria-expanded="false" aria-controls="gallery" disabled>暂无历史记录</button>
 <section id="gallery" hidden>
-<nav><input id="filter" type="search" placeholder="输入编号" aria-label="筛选历史编号"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></nav>
+<nav><input id="filter" type="search" placeholder="输入编号" aria-label="筛选历史编号"><span id="total"></span></nav>
 <div id="grid"></div>
 </section>
 <script>
 const byId=id=>document.getElementById(id);
 const toggle=byId('toggle'),gallery=byId('gallery'),grid=byId('grid'),filter=byId('filter');
-const pageSize=9;
-let jobs=[],selected,busy,page=0,version=0,pending=[],loading=null;
+const columns=3, cached=new Set();
+let jobs=[],selected,busy,items=[],version=0,pending=[],loading=null;
 function send(data){if(window.uxpHost)window.uxpHost.postMessage(JSON.stringify(data));else window.parent.postMessage(data,'*');}
-function expand(open){
+function expand(open,restoreFocus=true){
  gallery.hidden=!open;
  toggle.setAttribute('aria-expanded',String(open));
  send({type:'historyExpand',open});
  if(open){
   filter.value='';
-  page=Math.max(0,Math.floor(jobs.findIndex(j=>j.id===selected)/pageSize));
-  render();
+  render(true);
  }else{
   version++;
   pending=[];
   grid.replaceChildren();
-  toggle.focus();
+  items=[];
+  cached.clear();
+  if(restoreFocus)toggle.focus();
  }
 }
-function render(){
+function render(locate=false){
+ cached.clear();
  version++;
  const matches=jobs.filter(j=>j.title.includes(filter.value.trim()));
- const pages=Math.ceil(matches.length/pageSize);
- page=Math.max(0,Math.min(page,pages-1));
- byId('page').textContent=(pages?page+1:0)+'/'+pages;
- byId('prev').disabled=!page;
- byId('next').disabled=page+1>=pages;
+ byId('total').textContent=matches.length+' 条';
  grid.replaceChildren();
- if(!pages)grid.textContent='没有匹配的记录';
- pending=[];
- for(const job of matches.slice(page*pageSize,(page+1)*pageSize)){
+ if(!matches.length)grid.textContent='没有匹配的记录';
+ items=[];
+ for(const job of matches){
   const card=document.createElement('button'),thumb=document.createElement('span');
   card.className='card';
   card.setAttribute('aria-current',String(job.id===selected));
@@ -70,14 +68,33 @@ function render(){
    if(job.id!==selected)send({type:'historySelect',jobId:job.id});
   };
   grid.appendChild(card);
-  pending.push({jobId:job.id,version,thumb});
+  items.push({jobId:job.id,version,thumb});
  }
+ const index=locate?matches.findIndex(job=>job.id===selected):0;
+ grid.scrollTop=Math.max(0,Math.floor(index/columns))*rowHeight();
+ updateVisible();
+}
+function rowHeight(){
+ const style=getComputedStyle(grid);
+ return parseFloat(style.gridAutoRows)+parseFloat(style.rowGap);
+}
+function updateVisible(){
+ if(gallery.hidden)return;
+ const height=rowHeight();
+ const start=Math.floor(grid.scrollTop/height)*columns;
+ const end=Math.ceil((grid.scrollTop+grid.clientHeight)/height)*columns;
+ // Prioritize visible rows, then one adjacent row on either side.
+ pending=[...items.slice(start,end),...items.slice(end,end+columns),...items.slice(Math.max(0,start-columns),start)]
+  .filter(item=>!item.requested);
  requestNext();
 }
-// Keep only one full-size local snapshot in flight, including across page changes.
+grid.addEventListener('scroll',updateVisible);
+window.addEventListener('resize',updateVisible);
+// Only one full-size snapshot in flight while scrolling.
 function requestNext(){
  if(loading || !pending.length)return;
  loading=pending.shift();
+ loading.requested=true;
  send({type:'historyPreview',jobId:loading.jobId,version:loading.version});
 }
 async function preview(data){
@@ -96,12 +113,22 @@ async function preview(data){
   canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
   canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
   item.thumb.replaceChildren(canvas);
+  cached.add(item);
+  if(cached.size>48){
+   const top=grid.getBoundingClientRect().top;
+   const distance=entry=>Math.abs(entry.thumb.getBoundingClientRect().top-top);
+   const farthest=[...cached].reduce((a,b)=>distance(a)>distance(b)?a:b);
+   cached.delete(farthest);
+   farthest.thumb.textContent='加载中…';
+   farthest.requested=false;
+  }
  }catch(_){item.thumb.textContent='预览不可用';}
  finally{loading=null;requestNext();}
 }
 window.addEventListener('message',event=>{
  let data=event.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}
  if(!data)return;
+ if(data.type==='historyDismiss' && !gallery.hidden)return expand(false,false);
  if(data.type==='historyPreview')return preview(data);
  if(data.type!=='history' || !Array.isArray(data.jobs))return;
  const changed=selected!==data.selectedJobId || JSON.stringify(jobs)!==JSON.stringify(data.jobs);
@@ -117,9 +144,8 @@ window.addEventListener('message',event=>{
  }
 });
 toggle.onclick=()=>expand(gallery.hidden);
-filter.oninput=()=>{page=0;render();};
-byId('prev').onclick=()=>{page--;render();};
-byId('next').onclick=()=>{page++;render();};
+filter.oninput=()=>render();
+window.addEventListener('blur',()=>{if(!gallery.hidden)expand(false,false);});
 document.addEventListener('keydown',e=>{if(e.key==='Escape' && !gallery.hidden)expand(false);});
 send({type:'historyReady'});
 </script></body></html>

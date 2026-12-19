@@ -47,6 +47,7 @@ const {MAX_REFERENCE_BYTES,compressUpload}=window.uploadImages;
 const row=document.getElementById('row'),text=document.getElementById('text'),notice=document.getElementById('notice');
 let state={source:null,references:[],busy:false};
 function send(data){if(window.uxpHost)window.uxpHost.postMessage(JSON.stringify(data));else window.parent.postMessage(data,'*');}
+document.addEventListener('pointerdown',()=>send({type:'historyDismiss'}),true);
 const drop=document.getElementById('drop');
 const files=document.getElementById('files');
 let lastHeight=0;

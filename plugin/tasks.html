@@ -32,6 +32,7 @@ const context=document.getElementById('context');
 let renderedJob='', contextResult=null, busy=false, lastHeight=0;
 
 function send(data){window.uxpHost?.postMessage(JSON.stringify(data));}
+document.addEventListener('pointerdown',()=>send({type:'historyDismiss'}),true);
 function reportHeight(){
  const height=content.offsetHeight;
  if(height>0 && height!==lastHeight){lastHeight=height;send({type:'taskHeight',height});}

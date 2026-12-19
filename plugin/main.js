@@ -483,12 +483,20 @@ async function init() {
   queue=new TaskQueue({jobs,persist:value=>localStorage.setItem('lk888-jobs',JSON.stringify(value)),client,onChange:tasksUI});queue.save();
   $('tab-edit').addEventListener('click',()=>withBusy(newDraft));
   const historyView=$('history-webview'),historyTarget=typeof window!=='undefined'?window:historyView;
+  let historyOpen=false;
+  function dismissHistory(){
+   if(historyOpen)historyView.postMessage(JSON.stringify({type:'historyDismiss'}));
+  }
+  document.addEventListener('click',event=>{
+   if(event.target!==historyView)dismissHistory();
+  },true);
   historyTarget.addEventListener('message',event=>{
    if(event.source && event.source!==historyView)return;
    let data=event.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}
    if(!data)return;
    if(data.type==='historyReady' || data.type==='historyExpand'){
     const open=data.type==='historyExpand' && data.open===true;
+    historyOpen=open;
     historyView.style.height=open?'420px':'36px';
     $('tab-edit').style.display=open?'none':'';
     if(data.type==='historyReady')syncHistory();
@@ -504,6 +512,7 @@ async function init() {
    let data=event.data;
    try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}
    if(!data)return;
+   if(data.type==='historyDismiss')return dismissHistory();
    if(data.type==='tasksReady'){tasksUI();return;}
    if(data.type==='taskHeight'){
     if(taskView.style)taskView.style.height=Math.max(80,Math.min(900,Math.ceil(Number(data.height)||240)))+'px';
@@ -539,6 +548,7 @@ async function init() {
     if(event.source && event.source!==inputView)return;
     let data=event.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}
     if(!data || typeof data.type!=='string')return;
+    if(data.type==='historyDismiss')return dismissHistory();
     if(data.type==='uploadsPrepared'){
       if(!uploadRequest || data.requestId!==uploadRequest.requestId)return;
       const pending=uploadRequest;uploadRequest=null;clearTimeout(pending.timer);
