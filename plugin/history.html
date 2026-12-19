@@ -1,27 +1,125 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><style>
-*{box-sizing:border-box}body{margin:0;background:#292929;color:#f2f2f2;font:13px "Segoe UI","Microsoft YaHei",sans-serif}
-select{width:100%;height:34px;padding:0 8px;background:#292929;color:inherit;border:1px solid #666;border-radius:4px;font:inherit}select:focus-visible{outline:2px solid #9cc5ff;outline-offset:-2px}select:disabled{opacity:.6}
+*{box-sizing:border-box}
+body{margin:0;background:#292929;color:#f2f2f2;font:13px "Segoe UI","Microsoft YaHei",sans-serif}
+button,input{background:#333;color:inherit;border:1px solid #606060;border-radius:4px;font:inherit;padding:5px;min-width:0}
+button{cursor:pointer}
+button:hover:enabled,button:focus-visible,input:focus{border-color:#aed3ff;background:#414141}
+button:disabled{opacity:.55;cursor:default}
+#toggle{height:34px;width:100%;text-align:left;padding:0 9px;background:#292929}
+#toggle:after{content:"▾";float:right}
+#toggle[aria-expanded=true]:after{content:"▴"}
+#gallery{height:calc(100vh - 36px);padding-top:6px}
+#gallery:not([hidden]){display:flex;flex-direction:column;gap:7px}
+nav{display:flex;align-items:center;gap:5px}
+input{flex:1;width:0}
+#grid{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-content:start}
+.card{padding:3px;font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.card[aria-current=true]{border-color:#aed3ff;background:#344b62;color:#d7ebff}
+.thumb{display:flex;align-items:center;justify-content:center;height:85px;background:#202020;color:#aaa;margin-bottom:3px;border-radius:2px}
+canvas{width:100%;height:100%;object-fit:contain}
 </style></head><body>
-<select id="history-select" aria-label="历史记录" disabled><option value="">暂无历史记录</option></select>
+<button id="toggle" aria-expanded="false" aria-controls="gallery" disabled>暂无历史记录</button>
+<section id="gallery" hidden>
+<nav><input id="filter" type="search" placeholder="输入编号" aria-label="筛选历史编号"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></nav>
+<div id="grid"></div>
+</section>
 <script>
-const history=document.getElementById('history-select');
-let signature='';
+const byId=id=>document.getElementById(id);
+const toggle=byId('toggle'),gallery=byId('gallery'),grid=byId('grid'),filter=byId('filter');
+const pageSize=9;
+let jobs=[],selected,busy,page=0,version=0,pending=[],loading=null;
 function send(data){if(window.uxpHost)window.uxpHost.postMessage(JSON.stringify(data));else window.parent.postMessage(data,'*');}
+function expand(open){
+ gallery.hidden=!open;
+ toggle.setAttribute('aria-expanded',String(open));
+ send({type:'historyExpand',open});
+ if(open){
+  filter.value='';
+  page=Math.max(0,Math.floor(jobs.findIndex(j=>j.id===selected)/pageSize));
+  render();
+ }else{
+  version++;
+  pending=[];
+  grid.replaceChildren();
+  toggle.focus();
+ }
+}
+function render(){
+ version++;
+ const matches=jobs.filter(j=>j.title.includes(filter.value.trim()));
+ const pages=Math.ceil(matches.length/pageSize);
+ page=Math.max(0,Math.min(page,pages-1));
+ byId('page').textContent=(pages?page+1:0)+'/'+pages;
+ byId('prev').disabled=!page;
+ byId('next').disabled=page+1>=pages;
+ grid.replaceChildren();
+ if(!pages)grid.textContent='没有匹配的记录';
+ pending=[];
+ for(const job of matches.slice(page*pageSize,(page+1)*pageSize)){
+  const card=document.createElement('button'),thumb=document.createElement('span');
+  card.className='card';
+  card.setAttribute('aria-current',String(job.id===selected));
+  card.disabled=busy;
+  thumb.className='thumb';
+  thumb.textContent='加载中…';
+  card.append(thumb,job.title);
+  card.onclick=()=>{
+   if(busy)return;
+   expand(false);
+   if(job.id!==selected)send({type:'historySelect',jobId:job.id});
+  };
+  grid.appendChild(card);
+  pending.push({jobId:job.id,version,thumb});
+ }
+ requestNext();
+}
+// Keep only one full-size local snapshot in flight, including across page changes.
+function requestNext(){
+ if(loading || !pending.length)return;
+ loading=pending.shift();
+ send({type:'historyPreview',jobId:loading.jobId,version:loading.version});
+}
+async function preview(data){
+ const item=loading;
+ if(!item || item.version!==data.version || item.jobId!==data.jobId)return;
+ try{
+  if(item.version!==version)return;
+  if(!data.image){item.thumb.textContent='暂无图片';return;}
+  const img=new Image();
+  img.src=data.image;
+  await img.decode();
+  if(item.version!==version)return;
+  const canvas=document.createElement('canvas');
+  const scale=Math.min(1,320/Math.max(img.naturalWidth,img.naturalHeight));
+  canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+  canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+  canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+  item.thumb.replaceChildren(canvas);
+ }catch(_){item.thumb.textContent='预览不可用';}
+ finally{loading=null;requestNext();}
+}
 window.addEventListener('message',event=>{
  let data=event.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}
- if(!data || data.type!=='history' || !Array.isArray(data.jobs))return;
- const next=JSON.stringify(data.jobs);
- // Keep the open menu intact while background tasks update.
- if(next!==signature){
-  history.replaceChildren();
-  for(const job of data.jobs){const option=document.createElement('option');option.value=job.id;option.textContent='历史记录 · '+job.title;history.appendChild(option);}
-  if(!data.jobs.length){const option=document.createElement('option');option.value='';option.textContent='暂无历史记录';history.appendChild(option);}
-  signature=next;
+ if(!data)return;
+ if(data.type==='historyPreview')return preview(data);
+ if(data.type!=='history' || !Array.isArray(data.jobs))return;
+ const changed=selected!==data.selectedJobId || JSON.stringify(jobs)!==JSON.stringify(data.jobs);
+ jobs=data.jobs;
+ selected=data.selectedJobId;
+ busy=!!data.busy;
+ const current=jobs.find(j=>j.id===selected);
+ toggle.textContent=current?'历史记录 · '+current.title:jobs.length?'历史记录':'暂无历史记录';
+ toggle.disabled=busy || !jobs.length;
+ if(!gallery.hidden){
+  if(!jobs.length || busy)expand(false);
+  else if(changed)render();
  }
- history.value=data.selectedJobId||'';
- history.disabled=!!data.busy || !data.jobs.length;
 });
-history.addEventListener('change',()=>{if(!history.disabled && history.value)send({type:'historySelect',jobId:history.value});});
+toggle.onclick=()=>expand(gallery.hidden);
+filter.oninput=()=>{page=0;render();};
+byId('prev').onclick=()=>{page--;render();};
+byId('next').onclick=()=>{page++;render();};
+document.addEventListener('keydown',e=>{if(e.key==='Escape' && !gallery.hidden)expand(false);});
 send({type:'historyReady'});
 </script></body></html>

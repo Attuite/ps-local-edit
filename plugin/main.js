@@ -221,6 +221,28 @@ async function importImage() {
   // Permit a new run after a successful import, keep the result available until then.
   $('generate').disabled = false;
 }
+async function historyPreview(view,{jobId,version}){
+ const record=queue.jobs.find(job=>job.id===jobId);
+ let image=null;
+ try{
+  if(record && jobId===selectedJobId && sourceImage)image=sourceImage;
+  else if(record?.captureRef){
+   const folder=await fs.getDataFolder();
+   const file=await folder.getEntry(record.captureRef+'.json');
+   image=JSON.parse(await file.read()).sourceImage;
+  }
+ }catch(_){ /* Missing snapshots still have selectable history entries. */ }
+ if(!image && record){
+  for(const task of record.tasks||[]){
+   image=task.results?.find(result=>result.source?.startsWith('data:image/'))?.source;
+   if(image)break;
+  }
+ }
+ const reply={type:'historyPreview',jobId,version,image:null};
+ if(typeof image==='string' && image.startsWith('data:image/'))reply.image=image;
+ try{await view.postMessage(JSON.stringify(reply));}
+ catch(_){reply.image=null;view.postMessage(JSON.stringify(reply));}
+}
 function syncHistory(){
  const view=$('history-webview');
  if(queue && view.postMessage)view.postMessage(JSON.stringify({type:'history',selectedJobId,busy,jobs:queue.jobs.map(({id,title})=>({id,title}))}));
@@ -465,7 +487,14 @@ async function init() {
    if(event.source && event.source!==historyView)return;
    let data=event.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}
    if(!data)return;
-   if(data.type==='historyReady'){syncHistory();return;}
+   if(data.type==='historyReady' || data.type==='historyExpand'){
+    const open=data.type==='historyExpand' && data.open===true;
+    historyView.style.height=open?'420px':'36px';
+    $('tab-edit').style.display=open?'none':'';
+    if(data.type==='historyReady')syncHistory();
+    return;
+   }
+   if(data.type==='historyPreview' && typeof data.jobId==='string' && Number.isInteger(data.version))return historyPreview(historyView,data);
    if(data.type==='historySelect' && typeof data.jobId==='string' && data.jobId!==selectedJobId && queue.jobs.some(record=>record.id===data.jobId))return withBusy(()=>openHistory(data.jobId));
   });
   historyView.addEventListener('loaderror',()=>status('历史记录选择器加载失败，请重新打开面板。',true));
