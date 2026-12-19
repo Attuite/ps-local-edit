@@ -48,6 +48,22 @@ const row=document.getElementById('row'),text=document.getElementById('text'),no
 let state={source:null,references:[],busy:false};
 function send(data){if(window.uxpHost)window.uxpHost.postMessage(JSON.stringify(data));else window.parent.postMessage(data,'*');}
 document.addEventListener('pointerdown',()=>send({type:'historyDismiss'}),true);
+// Only older snapshots need a one-time decode. The history view receives just the JPEG.
+async function shrinkHistory(data){
+ let image=null;
+ try{
+  const img=new Image();
+  img.src=data.image;
+  await img.decode();
+  const scale=Math.min(1,96/Math.max(img.naturalWidth,img.naturalHeight));
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+  canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+  canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+  image=canvas.toDataURL('image/jpeg',.6);
+ }catch(_){}
+ send({type:'historySmall',token:data.token,image});
+}
 const drop=document.getElementById('drop');
 const files=document.getElementById('files');
 let lastHeight=0;
@@ -101,5 +117,5 @@ document.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropE
 document.addEventListener('paste',e=>{const files=e.clipboardData&&e.clipboardData.files;if(files&&files.length){e.preventDefault();add(files).catch(error=>notice.textContent=error.message||'读取截图失败。');}});
 document.getElementById('voice').onclick=()=>{text.focus();notice.textContent='按 Win+H 开启 Windows 语音输入，文字会直接输入到这里。';};
 files.onchange=e=>{add(e.target.files).catch(error=>notice.textContent=error.message||'读取文件失败。');e.target.value='';};text.oninput=()=>send({type:'prompt',value:text.value});
-window.addEventListener('message',async e=>{let data=e.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}if(!data)return;if(data.type==='prepareUploads'){try{if(!Number.isInteger(data.requestId) || !Array.isArray(data.images) || !data.images.length || data.images.length>6)throw new Error('图片压缩请求无效。');const images=[];for(let i=0;i<data.images.length;i++)images.push(await compressUpload(data.images[i],i===0?data.frame:null));send({type:'uploadsPrepared',requestId:data.requestId,images});}catch(error){send({type:'uploadsPrepared',requestId:data.requestId,error:error.message||'图片压缩失败，未提交生成。'});}return;}if(data.type==='state'){state=data;if(typeof data.prompt==='string'&&text.value!==data.prompt)text.value=data.prompt;render();}});render();send({type:'ready'});
+window.addEventListener('message',async e=>{let data=e.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}if(!data)return;if(data.type==='shrinkHistory')return shrinkHistory(data);if(data.type==='prepareUploads'){try{if(!Number.isInteger(data.requestId) || !Array.isArray(data.images) || !data.images.length || data.images.length>6)throw new Error('图片压缩请求无效。');const images=[];for(let i=0;i<data.images.length;i++)images.push(await compressUpload(data.images[i],i===0?data.frame:null));send({type:'uploadsPrepared',requestId:data.requestId,images});}catch(error){send({type:'uploadsPrepared',requestId:data.requestId,error:error.message||'图片压缩失败，未提交生成。'});}return;}if(data.type==='state'){state=data;if(typeof data.prompt==='string'&&text.value!==data.prompt)text.value=data.prompt;render();}});render();send({type:'ready'});
 </script></body></html>

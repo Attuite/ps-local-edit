@@ -17,7 +17,7 @@ input{flex:1;width:0}
 .card{padding:3px;font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .card[aria-current=true]{border-color:#aed3ff;background:#344b62;color:#d7ebff}
 .thumb{display:flex;align-items:center;justify-content:center;height:82px;background:#202020;color:#aaa;margin-bottom:3px;border-radius:2px}
-canvas{width:100%;height:100%;object-fit:contain}
+.thumb img{width:100%;height:100%;object-fit:contain}
 </style></head><body>
 <button id="toggle" aria-expanded="false" aria-controls="gallery" disabled>暂无历史记录</button>
 <section id="gallery" hidden>
@@ -78,6 +78,7 @@ function rowHeight(){
  const style=getComputedStyle(grid);
  return parseFloat(style.gridAutoRows)+parseFloat(style.rowGap);
 }
+let idleTimer,scrolling=false;
 function updateVisible(){
  if(gallery.hidden)return;
  const height=rowHeight();
@@ -88,31 +89,40 @@ function updateVisible(){
   .filter(item=>!item.requested);
  requestNext();
 }
-grid.addEventListener('scroll',updateVisible);
+grid.addEventListener('scroll',()=>{
+ scrolling=true;
+ clearTimeout(idleTimer);
+ idleTimer=setTimeout(()=>{scrolling=false;updateVisible();},240);
+ updateVisible();
+});
 window.addEventListener('resize',updateVisible);
-// Only one full-size snapshot in flight while scrolling.
+// Serve cached previews first. Defer old snapshot conversion until scrolling stops.
 function requestNext(){
  if(loading || !pending.length)return;
- loading=pending.shift();
+ const hit=pending.findIndex(item=>!item.missing);
+ if(hit<0 && scrolling)return;
+ loading=pending.splice(Math.max(0,hit),1)[0];
  loading.requested=true;
- send({type:'historyPreview',jobId:loading.jobId,version:loading.version});
+ send({type:'historyPreview',jobId:loading.jobId,version:loading.version,build:!!loading.missing});
 }
 async function preview(data){
  const item=loading;
  if(!item || item.version!==data.version || item.jobId!==data.jobId)return;
  try{
   if(item.version!==version)return;
+  if(data.missing){
+   item.missing=true;
+   item.requested=false;
+   updateVisible();
+   return;
+  }
   if(!data.image){item.thumb.textContent='暂无图片';return;}
   const img=new Image();
   img.src=data.image;
   await img.decode();
   if(item.version!==version)return;
-  const canvas=document.createElement('canvas');
-  const scale=Math.min(1,320/Math.max(img.naturalWidth,img.naturalHeight));
-  canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
-  canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
-  canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
-  item.thumb.replaceChildren(canvas);
+  item.thumb.replaceChildren(img);
+  item.missing=false;
   cached.add(item);
   if(cached.size>48){
    const top=grid.getBoundingClientRect().top;

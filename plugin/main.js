@@ -221,27 +221,73 @@ async function importImage() {
   // Permit a new run after a successful import, keep the result available until then.
   $('generate').disabled = false;
 }
-async function historyPreview(view,{jobId,version}){
- const record=queue.jobs.find(job=>job.id===jobId);
- let image=null;
- try{
-  if(record && jobId===selectedJobId && sourceImage)image=sourceImage;
-  else if(record?.captureRef){
-   const folder=await fs.getDataFolder();
-   const file=await folder.getEntry(record.captureRef+'.json');
-   image=JSON.parse(await file.read()).sourceImage;
-  }
- }catch(_){ /* Missing snapshots still have selectable history entries. */ }
- if(!image && record){
-  for(const task of record.tasks||[]){
-   image=task.results?.find(result=>result.source?.startsWith('data:image/'))?.source;
-   if(image)break;
+// Sample the existing pixel buffer before it is released, without decoding the saved PNG.
+function captureThumbnail(width,height,pixels,channels){
+ const scale=Math.min(1,96/Math.max(width,height));
+ const w=Math.max(1,Math.round(width*scale)),h=Math.max(1,Math.round(height*scale));
+ const small=new Uint8Array(w*h*channels);
+ for(let y=0;y<h;y++){
+  const row=Math.floor((y+.5)*height/h)*width;
+  for(let x=0;x<w;x++){
+   const offset=(row+Math.floor((x+.5)*width/w))*channels;
+   for(let c=0;c<channels;c++)small[(y*w+x)*channels+c]=pixels[offset+c];
   }
  }
+ return encodeCapture(w,h,small,channels);
+}
+async function saveThumbnail(id,image){
+ try{
+  const folder=await fs.getDataFolder();
+  const entry=await folder.createFile(id+'.thumb',{overwrite:true});
+  await entry.write(image);
+ }catch(_){ /* A cache failure must not prevent saving the selection. */ }
+}
+let thumbnailRequest=null,thumbnailSequence=0;
+function shrinkLegacyImage(image){
+ return new Promise(resolve=>{
+  const token=++thumbnailSequence;
+  const finish=value=>{
+   clearTimeout(timer);
+   if(thumbnailRequest?.token===token)thumbnailRequest=null;
+   resolve(value);
+  };
+  const timer=setTimeout(()=>finish(null),15000);
+  thumbnailRequest={token,finish};
+  try{$('input-webview').postMessage(JSON.stringify({type:'shrinkHistory',token,image}));}
+  catch(_){finish(null);}
+ });
+}
+async function historyPreview(view,{jobId,version,build}){
+ const record=queue.jobs.find(job=>job.id===jobId);
  const reply={type:'historyPreview',jobId,version,image:null};
- if(typeof image==='string' && image.startsWith('data:image/'))reply.image=image;
- try{await view.postMessage(JSON.stringify(reply));}
- catch(_){reply.image=null;view.postMessage(JSON.stringify(reply));}
+ const ref=record?.captureRef;
+ if(record && jobId===selectedJobId && capture?.thumbnail)reply.image=capture.thumbnail;
+ if(ref && !reply.image){
+  try{
+   const folder=await fs.getDataFolder();
+   const cached=await (await folder.getEntry(ref+'.thumb')).read();
+   if(cached.length<60000 && /^data:image\/(png|jpeg);base64,/.test(cached))reply.image=cached;
+  }catch(_){}
+  if(!reply.image && !build)reply.missing=true;
+  if(!reply.image && build){
+   let original=jobId===selectedJobId?sourceImage:null;
+   if(!original)try{
+    const folder=await fs.getDataFolder();
+    original=JSON.parse(await(await folder.getEntry(ref+'.json')).read()).sourceImage;
+   }catch(_){}
+   if(!original)for(const task of record.tasks||[]){
+    original=task.results?.find(result=>result.source?.startsWith('data:image/'))?.source;
+    if(original)break;
+   }
+   if(original && !thumbnailRequest){
+    reply.image=await shrinkLegacyImage(original);
+    if(reply.image && queue.jobs.includes(record) && !(jobId===selectedJobId && capture?.thumbnail)){
+     await saveThumbnail(ref,reply.image);
+    }
+   }
+  }
+ }
+ view.postMessage(JSON.stringify(reply));
 }
 function syncHistory(){
  const view=$('history-webview');
@@ -278,7 +324,7 @@ function tasksUI(){
  }
 }
 function navigatePage(page){pageName=page;show('editor',page!=='settings');show('settings',page==='settings');show('selection-tools',page!=='settings','flex');$('settings-toggle').textContent=page==='settings'?'返回':'设置';tasksUI();}
-async function snapshot(id){const folder=await fs.getDataFolder(),meta=await folder.createFile(id+'.json',{overwrite:true}),mask=await folder.createFile(id+'.bin',{overwrite:true});const bytes=capture.maskData.imageData;await mask.write(bytes.buffer?bytes.buffer.slice(bytes.byteOffset||0,(bytes.byteOffset||0)+bytes.byteLength):bytes,{format:storage.formats.binary});await meta.write(JSON.stringify({bounds:capture.bounds,context:capture.context,documentWidth:capture.documentWidth,documentHeight:capture.documentHeight,sourceImage,references,mask:{width:capture.maskData.width,height:capture.maskData.height,components:1,sourceBounds:capture.maskData.sourceBounds}}));}
+async function snapshot(id){if(capture.thumbnail)await saveThumbnail(id,capture.thumbnail);const folder=await fs.getDataFolder(),meta=await folder.createFile(id+'.json',{overwrite:true}),mask=await folder.createFile(id+'.bin',{overwrite:true});const bytes=capture.maskData.imageData;await mask.write(bytes.buffer?bytes.buffer.slice(bytes.byteOffset||0,(bytes.byteOffset||0)+bytes.byteLength):bytes,{format:storage.formats.binary});await meta.write(JSON.stringify({bounds:capture.bounds,context:capture.context,documentWidth:capture.documentWidth,documentHeight:capture.documentHeight,sourceImage,references,mask:{width:capture.maskData.width,height:capture.maskData.height,components:1,sourceBounds:capture.maskData.sourceBounds}}));}
 async function restoreCapture(id){const folder=await fs.getDataFolder(),meta=JSON.parse(await(await folder.getEntry(id+'.json')).read()),bytes=await(await folder.getEntry(id+'.bin')).read({format:storage.formats.binary});return {...meta,maskData:{...meta.mask,imageData:new Uint8Array(bytes)}};}
 function encodeCapture(width,height,pixels,components){
  return 'data:image/png;base64,'+fileUtils.arrayBufferToBase64(pngRGBA(width,height,pixels,components));
@@ -352,19 +398,46 @@ async function openHistory(id){
  const modelHint=!$('model').value && usesFixedModels()?'再次生成前请选择模型。':'';
  status([message,modelHint].filter(Boolean).join(' '));
 }
+let resolveTarget=null;
+function confirmTarget(name,path,width,height){
+ status('');
+ $('target-description').textContent='记录缺少完整路径，请核对当前文档和原选区位置。\n'+name+' · '+width+' × '+height+' px\n'+(path||'无法获取当前路径');
+ show('confirm-target',true);
+ return new Promise(resolve=>{
+  resolveTarget=accepted=>{
+   resolveTarget=null;
+   show('confirm-target',false);
+   resolve(accepted);
+  };
+ });
+}
 async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data.jobId),task=record?.tasks.find(t=>t.id===data.taskId),result=task?.results[data.index];if(!result)throw new Error('结果不存在。');
- if(data.type==='import')status('正在回填到原选区…');
+ let region,target;
+ if(data.type==='import'){
+  const doc=app.activeDocument;
+  if(!doc)throw new Error('请先打开任务对应的文档。');
+  target={documentId:doc.id,documentName:doc.name,documentPath:ps.documentPath(doc),
+   documentWidth:doc.width,documentHeight:doc.height};
+  try{region=await restoreCapture(record.captureRef);}
+  catch(error){throw resultError('无法读取本机保存的原选区和蒙版，可保存原图后手动导入',error);}
+  const {documentName,documentPath}=region.context;
+  if(target.documentName!==documentName)throw new Error('原文档为「'+documentName+'」，当前是「'+target.documentName+'」。请切回原文档。');
+  if(target.documentWidth!==region.documentWidth || target.documentHeight!==region.documentHeight)
+   throw new Error('原画布为 '+region.documentWidth+' × '+region.documentHeight+'，当前为 '+target.documentWidth+' × '+target.documentHeight+'，无法按原坐标回填。');
+  if(documentPath && documentPath!==target.documentPath)
+   throw new Error('无法匹配原文件路径，请打开：'+documentPath);
+  if(!documentPath && !await confirmTarget(documentName,target.documentPath,region.documentWidth,region.documentHeight)){
+   status('已取消回填。');
+   return;
+  }
+  if(app.activeDocument?.id!==target.documentId)throw new Error('当前文档已切换，请重新点击结果图片。');
+  status('正在回填到原选区…');
+ }
  let image;
  try { image = await download(result.source); }
  catch (error) { throw resultError('读取候选图失败', error); }
  const {buffer,ext}=image;
  if(data.type==='save'){const file=await fs.getFileForSaving('AI-'+task.id+'-'+(data.index+1)+'.'+ext,{types:[ext]});if(file){await file.write(buffer,{format:storage.formats.binary});status('已保存原图。');}return;}
- let region;
- try { region = await restoreCapture(record.captureRef); }
- catch (error) { throw resultError('无法读取本机保存的原选区和蒙版，可保存原图后手动导入', error); }
- const doc=app.activeDocument;
- if(!doc || doc.id!==region.context.documentId || doc.name!==region.context.documentName)throw new Error('请切回任务对应的原文档，再点击结果图片。');
- if(doc.width!==region.documentWidth || doc.height!==region.documentHeight)throw new Error('原画布尺寸已改变，请保存原图后手动导入。');
  const {folder,file}=await writeTemporaryResult(buffer,ext);
  let sourceFile, registration;
  const selection = region.context.originalBounds;
@@ -382,7 +455,7 @@ async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data
    registration = await ps.placeBack(
      'editableSo', file, region.bounds, region.maskData,
      {enabled: false, skipImageBlur: true, imageBounds: record.imageBounds},
-     {sourceFile: referenceFile, selection, documentId: doc.id, documentWidth: region.documentWidth, documentHeight: region.documentHeight}
+     {sourceFile: referenceFile, selection, ...target}
    );
  } finally {
    if (sourceFile) {
@@ -413,6 +486,7 @@ async function readSelection() {
       throw new Error('选区包含空白边界，暂时无法准确对齐。请换用图片内部的选区。');
     }
     const pixels=await imageData.getData({chunky:true});
+    nextCapture.thumbnail=captureThumbnail(imageData.width,imageData.height,pixels,imageData.components);
     image=encodeCapture(imageData.width,imageData.height,pixels,imageData.components);
     if(queue && queue.jobs.find(job=>job.id===selectedJobId)?.state!=='draft')await newDraft();
     if(fs.getDataFolder){
@@ -481,6 +555,8 @@ async function init() {
     const migrated={...job,id:'legacy-'+job.createdAt,captureRef:'selection',captureWidth:capture?.bounds.width||0,captureHeight:capture?.bounds.height||0,tasks:(job.tasks?.length?job.tasks:[{id:job.taskId,source:job.source}]).filter(t=>t.id).map(t=>({...t,state:t.source?'ready':'running',results:(t.sources|| (t.source?[t.source]:[])).map(source=>({source,imported:!!t.imported}))})),state:job.source?'ready':job.state};if(capture){await snapshot(migrated.id);migrated.captureRef=migrated.id;}jobs.unshift(migrated);localStorage.removeItem('lk888-job');job=null;
   }
   queue=new TaskQueue({jobs,persist:value=>localStorage.setItem('lk888-jobs',JSON.stringify(value)),client,onChange:tasksUI});queue.save();
+  $('target-accept').addEventListener('click',()=>resolveTarget?.(true));
+  $('target-cancel').addEventListener('click',()=>resolveTarget?.(false));
   $('tab-edit').addEventListener('click',()=>withBusy(newDraft));
   const historyView=$('history-webview'),historyTarget=typeof window!=='undefined'?window:historyView;
   let historyOpen=false;
@@ -519,7 +595,7 @@ async function init() {
     return;
    }
    if(data.type==='openJob'){withBusy(()=>openHistory(data.jobId));return;}
-   if(data.type==='deleteJob'){withBusy(async()=>{const record=queue.jobs.find(j=>j.id===data.jobId);queue.jobs=queue.jobs.filter(j=>j.id!==data.jobId);if(selectedJobId===data.jobId)selectedJobId=null;queue.save();if(record?.captureRef && /^(region|legacy)-/.test(record.captureRef)){const folder=await fs.getDataFolder();for(const ext of ['.json','.bin'])try{await(await folder.getEntry(record.captureRef+ext)).delete();}catch(_){}}status('已删除本机历史记录。已提交的平台任务不会因此取消。');});return;}
+   if(data.type==='deleteJob'){withBusy(async()=>{const record=queue.jobs.find(j=>j.id===data.jobId);queue.jobs=queue.jobs.filter(j=>j.id!==data.jobId);if(selectedJobId===data.jobId)selectedJobId=null;queue.save();if(record?.captureRef && /^(region|legacy)-/.test(record.captureRef)){const folder=await fs.getDataFolder();for(const ext of ['.json','.bin','.thumb'])try{await(await folder.getEntry(record.captureRef+ext)).delete();}catch(_){}}status('已删除本机历史记录。已提交的平台任务不会因此取消。');});return;}
    if(data.type==='dimensions'){const result=queue.jobs.find(j=>j.id===data.jobId)?.tasks.find(t=>t.id===data.taskId)?.results[data.index];if(result && (result.width!==data.width || result.height!==data.height)){result.width=data.width;result.height=data.height;localStorage.setItem('lk888-jobs',JSON.stringify(queue.jobs));}return;}
    if(data.type==='query'){const record=queue.jobs.find(j=>j.id===data.jobId);if(record)record.tasks.filter(t=>t.state==='running').forEach(t=>queue.query(record,t));return;}
    if(['import','save'].includes(data.type) && data.jobId===selectedJobId)withBusy(()=>candidateAction(data));
@@ -549,6 +625,13 @@ async function init() {
     let data=event.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}
     if(!data || typeof data.type!=='string')return;
     if(data.type==='historyDismiss')return dismissHistory();
+    if(data.type==='historySmall'){
+     if(thumbnailRequest && thumbnailRequest.token===data.token){
+      const value=data.image;
+      thumbnailRequest.finish(typeof value==='string' && value.length<60000 && value.startsWith('data:image/jpeg;base64,')?value:null);
+     }
+     return;
+    }
     if(data.type==='uploadsPrepared'){
       if(!uploadRequest || data.requestId!==uploadRequest.requestId)return;
       const pending=uploadRequest;uploadRequest=null;clearTimeout(pending.timer);

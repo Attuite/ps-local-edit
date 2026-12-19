@@ -503,6 +503,7 @@ async function captureSelection(sourceMode, viaTempDocCreation, fullDocMask = fa
         const context = {
             documentId: doc.id,
             documentName: doc.name,
+            documentPath: documentPath(doc),
             resolution: doc.resolution,
             layerName: activeLayer ? activeLayer.name : null,
             layerId: activeLayer ? activeLayer.id : null,
@@ -1251,6 +1252,10 @@ async function placeBack(placeBackMode, file, bounds, maskImageData, featherOpti
                 if (doc?.id !== registrationInput.documentId || app.activeDocument?.id !== registrationInput.documentId) {
                     throw new Error('请切回任务对应的原文档，再点击结果图片。');
                 }
+                if (registrationInput.documentPath !== undefined &&
+                    (documentPath(doc) !== registrationInput.documentPath || doc.name !== registrationInput.documentName)) {
+                    throw new Error('回填前文档路径或名称发生变化，已停止回填。');
+                }
                 if (doc.width !== registrationInput.documentWidth || doc.height !== registrationInput.documentHeight) {
                     throw new Error('原画布尺寸已改变，请保存原图后手动导入。');
                 }
@@ -1797,7 +1802,18 @@ function getActiveLayerInfo() {
     };
 }
 
+function documentPath(doc) {
+    try {
+        const path = doc.path;
+        if (typeof path !== 'string' || !path) return '';
+        if (doc.cloudDocument) return 'cloud:' + path;
+        if (/^(?:[a-z]:[\\/]|\\\\)/i.test(path)) return path.replace(/\\/g, '/').toLowerCase();
+        return path.startsWith('/') ? path : '';
+    } catch (_) { return ''; }
+}
+
 module.exports = {
+    documentPath,
     hasActiveDocument,
     hasActiveSelection,
     getSelectionBounds,
