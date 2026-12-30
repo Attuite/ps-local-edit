@@ -402,8 +402,13 @@ async function captureSelection(sourceMode, viaTempDocCreation, fullDocMask = fa
         let finalMaskBuffer;
 
         // Get raw data from the returned image object
-        const rawMaskData = await psImageData.getData();
-        const tightMaskBuffer = new Uint8Array(rawMaskData);
+        let tightMaskBuffer;
+        try {
+            tightMaskBuffer = new Uint8Array(await psImageData.getData());
+        } finally {
+            // The native save path still needs the mask to restore the selection.
+            if (!viaTempDocCreation) psImageData.dispose();
+        }
 
         // Check if we need to manually pad
         // Compare logic: check if returned width/height matches requested dimensions
@@ -486,7 +491,10 @@ async function captureSelection(sourceMode, viaTempDocCreation, fullDocMask = fa
 
             if (sourceMode === 'copyMerged') {
                 // Get merged (composite) pixels
-                imageData = await imaging.getPixels(pixelOptions);
+                if (captureOptions.bandPixels && expandedBounds.width * expandedBounds.height > captureOptions.bandPixels) {
+                    imageData = await readCompositeBands(pixelOptions, captureOptions.bandPixels);
+                }
+                if (!imageData) imageData = await imaging.getPixels(pixelOptions);
             } else {
                 // Get pixels from current layer only
                 if (!activeLayer) {
@@ -531,6 +539,38 @@ function capturePixelOptions(doc, sourceBounds) {
         options.colorProfile = 'sRGB IEC61966-2.1';
     }
     return options;
+}
+
+// Read bands in the same modal operation so the document cannot change
+// between reads. Fall back to the original alignment checks if Photoshop
+// trims transparent margins or changes the channel layout between bands.
+async function readCompositeBands(options, budget) {
+    const {left, right, top, bottom, width, height} = options.sourceBounds;
+    const rows = Math.max(1, Math.floor(budget / width));
+    let pixels, components;
+    for (let y = top; y < bottom; y += rows) {
+        const end = Math.min(bottom, y + rows);
+        const {imageData, sourceBounds} = await imaging.getPixels({
+            ...options, componentSize: 8, sourceBounds: {left, top:y, right, bottom:end}
+        });
+        if (!imageData) return null;
+        try {
+            if (imageData.width !== width || imageData.height !== end - y ||
+                (sourceBounds && (sourceBounds.top !== y || sourceBounds.left !== left))) return null;
+            if (!pixels) {
+                components = imageData.components;
+                if (components !== 3 && components !== 4) throw new Error('PNG 像素格式不支持。');
+                pixels = new Uint8Array(width * height * components);
+            }
+            if (components !== imageData.components) return null;
+            const band = await imageData.getData({chunky:true});
+            if (band.length !== width * (end - y) * components) throw new Error('选区像素数量不匹配。');
+            pixels.set(band, (y - top) * width * components);
+        } finally {
+            imageData.dispose();
+        }
+    }
+    return {sourceBounds: options.sourceBounds, raster: {pixels, width, height, components}};
 }
 
 // Read only the additional strips. A history entry may be resubmitted after

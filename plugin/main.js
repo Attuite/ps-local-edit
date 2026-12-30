@@ -8,6 +8,23 @@ const { pngRGBA }=require('./png');
 const {MAX_UPLOAD_BYTES,MAX_REFERENCE_BYTES,imageBytes}=require('./upload-image');
 const {RATIOS,generationFrame,planUploadFrame}=require('./image-geometry');
 let uploadRequest=null,uploadSequence=0;
+// Only one block crosses the bridge at a time. Keep PNGs out of JSON,
+// including the context strips read around a large selection.
+function sendPngBlock(view,data){
+ const pending=uploadRequest;
+ if(!pending || pending.requestId!==data.requestId)return;
+ try{
+  const {index,offset}=data;
+  const buffer=pending.buffers[index];
+  if(!Number.isInteger(index) || !buffer || !Number.isInteger(offset) || offset<0 || offset>=buffer.byteLength)
+   throw new Error('图片分块位置无效，未提交生成。');
+  const bytes=new Uint8Array(buffer,offset,Math.min(1536*1024,buffer.byteLength-offset));
+  view.postMessage(JSON.stringify({type:'pngBlock',requestId:data.requestId,index,offset,
+    payload:fileUtils.arrayBufferToBase64(bytes)}));
+ }catch(error){
+  clearTimeout(pending.timer);uploadRequest=null;pending.reject(error);
+ }
+}
 async function prepareUploads(images,frame){
  const prepared=images.map(data=>({data})),indices=[];
  images.forEach((data,index)=>{if((index===0 && frame) || imageBytes(data)>MAX_UPLOAD_BYTES)indices.push(index);});
@@ -19,8 +36,14 @@ async function prepareUploads(images,frame){
  const requestId=++uploadSequence;
  const compressed=await new Promise((resolve,reject)=>{
   const timer=setTimeout(()=>{uploadRequest=null;reject(new Error('图片压缩超时，未提交生成，请缩小图片后重试。'));},90000);
-  uploadRequest={requestId,resolve,reject,timer,count:indices.length,frame};
-  try{view.postMessage(JSON.stringify({type:'prepareUploads',requestId,images:indices.map(index=>images[index]),frame}));}
+  const buffers=[];
+  const transfer=image=>typeof image==='string'?image:{index:buffers.push(image)-1,size:image.byteLength};
+  uploadRequest={requestId,resolve,reject,timer,count:indices.length,frame,buffers};
+  try{
+   const sources=indices.map(index=>transfer(images[index]));
+   const layout=frame && {...frame,context:frame.context?.map(part=>({...part,data:transfer(part.data)}))};
+   view.postMessage(JSON.stringify({type:'prepareUploads',requestId,images:sources,frame:layout}));
+  }
   catch(error){clearTimeout(timer);uploadRequest=null;reject(error);}
  });
  indices.forEach((index,i)=>{prepared[index]=compressed[i];});
@@ -108,7 +131,7 @@ function renderModels(){renderDropdown('model',modelList.map(({id,label})=>[id,l
 function saveModels(){localStorage.setItem(modelStorageKey(),JSON.stringify(modelList));renderModels();}
 let references = [], sourceImage = null, settingsOpen = false;
 function syncInputs(){
- const source=sourceImage && capture?{data:sourceImage,name:capture.bounds.width+' × '+capture.bounds.height}:null;
+ const source=sourceImage && capture?{data:capture.thumbnail||sourceImage,name:capture.bounds.width+' × '+capture.bounds.height}:null;
  const selected=queue?.jobs.find(record=>record.id===selectedJobId);
  const isExistingTask=!!selected && selected.state!=='draft';
  $('selection-size').textContent=source?.name||'尚未读取';
@@ -273,13 +296,15 @@ async function historyPreview(view,{jobId,version,build}){
    let original=jobId===selectedJobId?sourceImage:null;
    if(!original)try{
     const folder=await fs.getDataFolder();
-    original=JSON.parse(await(await folder.getEntry(ref+'.json')).read()).sourceImage;
+    const meta=JSON.parse(await(await folder.getEntry(ref+'.json')).read());
+    if(meta.thumbnail)reply.image=meta.thumbnail;
+    original=meta.sourceImage;
    }catch(_){}
-   if(!original)for(const task of record.tasks||[]){
+   if(!original && !reply.image)for(const task of record.tasks||[]){
     original=task.results?.find(result=>result.source?.startsWith('data:image/'))?.source;
     if(original)break;
    }
-   if(original && !thumbnailRequest){
+   if(typeof original==='string' && original && !thumbnailRequest){
     reply.image=await shrinkLegacyImage(original);
     if(reply.image && queue.jobs.includes(record) && !(jobId===selectedJobId && capture?.thumbnail)){
      await saveThumbnail(ref,reply.image);
@@ -324,10 +349,59 @@ function tasksUI(){
  }
 }
 function navigatePage(page){pageName=page;show('editor',page!=='settings');show('settings',page==='settings');show('selection-tools',page!=='settings','flex');$('settings-toggle').textContent=page==='settings'?'返回':'设置';tasksUI();}
-async function snapshot(id){if(capture.thumbnail)await saveThumbnail(id,capture.thumbnail);const folder=await fs.getDataFolder(),meta=await folder.createFile(id+'.json',{overwrite:true}),mask=await folder.createFile(id+'.bin',{overwrite:true});const bytes=capture.maskData.imageData;await mask.write(bytes.buffer?bytes.buffer.slice(bytes.byteOffset||0,(bytes.byteOffset||0)+bytes.byteLength):bytes,{format:storage.formats.binary});await meta.write(JSON.stringify({bounds:capture.bounds,context:capture.context,documentWidth:capture.documentWidth,documentHeight:capture.documentHeight,sourceImage,references,mask:{width:capture.maskData.width,height:capture.maskData.height,components:1,sourceBounds:capture.maskData.sourceBounds}}));}
-async function restoreCapture(id){const folder=await fs.getDataFolder(),meta=JSON.parse(await(await folder.getEntry(id+'.json')).read()),bytes=await(await folder.getEntry(id+'.bin')).read({format:storage.formats.binary});return {...meta,maskData:{...meta.mask,imageData:new Uint8Array(bytes)}};}
+function maskBuffer(bytes){
+ if(!bytes.buffer)return bytes;
+ return bytes.byteOffset===0 && bytes.byteLength===bytes.buffer.byteLength
+   ? bytes.buffer : bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
+}
+async function writeCapture(id,region,image,refs){
+ const {bounds,context,documentWidth,documentHeight,maskData,thumbnail}=region;
+ const folder=await fs.getDataFolder();
+ const binary=typeof image!=='string';
+ const writeBinary=async(name,buffer)=>{
+  const file=await folder.createFile(name,{overwrite:true});
+  await file.write(buffer,{format:storage.formats.binary});
+ };
+ if(binary && region.savedPngId!==id)await writeBinary(id+'.png',image);
+ await writeBinary(id==='selection'?'selection-mask.bin':id+'.bin',maskBuffer(maskData.imageData));
+ const data=JSON.stringify({bounds,context,documentWidth,documentHeight,references:refs,
+  ...(binary?{pngBytes:image.byteLength,thumbnail}:{sourceImage:image}),
+  mask:{width:maskData.width,height:maskData.height,components:1,sourceBounds:maskData.sourceBounds}});
+ const meta=await folder.createFile(id+'.json',{overwrite:true});
+ await meta.write(data);
+ if(binary)region.savedPngId=id;
+ else if(id!=='selection'){
+  try{await (await folder.getEntry(id+'.png')).delete();}catch(_){}
+ }
+}
+async function snapshot(id){
+ await writeCapture(id,capture,sourceImage,references);
+ if(capture.thumbnail)await saveThumbnail(id,capture.thumbnail);
+}
+async function restoreCapture(id,forPlacement=false){
+ const folder=await fs.getDataFolder(),meta=JSON.parse(await(await folder.getEntry(id+'.json')).read());
+ const maskName=id==='selection'?'selection-mask.bin':id+'.bin';
+ const bytes=await(await folder.getEntry(maskName)).read({format:storage.formats.binary});
+ if(meta.pngBytes){
+  if(forPlacement){
+   try{meta.sourceFile=await folder.getEntry(id+'.png');}catch(_){}
+  }else{
+   try{
+    const image=await(await folder.getEntry(id+'.png')).read({format:storage.formats.binary});
+    if(image.byteLength!==meta.pngBytes || !meta.thumbnail)throw new Error('文件不完整');
+    meta.sourceImage=image;
+   }catch(error){
+    throw resultError('无法读取本机大图快照，请重新读取选区',error);
+   }
+   meta.savedPngId=id;
+  }
+ }
+ return {...meta,maskData:{...meta.mask,imageData:new Uint8Array(bytes)}};
+}
 function encodeCapture(width,height,pixels,components){
- return 'data:image/png;base64,'+fileUtils.arrayBufferToBase64(pngRGBA(width,height,pixels,components));
+ const png=pngRGBA(width,height,pixels,components);
+ // Large PNGs stay binary until the upload WebView asks for individual blocks.
+ return png.byteLength>MAX_UPLOAD_BYTES?png:'data:image/png;base64,'+fileUtils.arrayBufferToBase64(png);
 }
 async function generate(){
  const prompt=$('prompt').value.trim();if(!prompt)throw new Error('请填写修改要求。');
@@ -377,7 +451,11 @@ async function openHistory(id){
  record.closed=false;
  selectedJobId=id;
  tasksUI();
- try{capture=await restoreCapture(record.captureRef);}catch(_){capture=null;}
+ let restoreError='';
+ try{capture=await restoreCapture(record.captureRef);}catch(error){
+  capture=null;
+  if(error?.message?.startsWith('无法读取本机大图快照'))restoreError=error.message;
+ }
  sourceImage=capture?.sourceImage||null;
  references=capture?.references||[];
  if(!sourceImage && capture){
@@ -394,7 +472,7 @@ async function openHistory(id){
  $('count').value=String(record.count||1);
  navigatePage('edit');
  syncInputs();
- const message=!sourceImage && record.tasks.length?'旧记录未保存输入缩略图。提示词和结果已恢复。':'';
+ const message=restoreError||(!sourceImage && record.tasks.length?'旧记录未保存输入缩略图。提示词和结果已恢复。':'');
  const modelHint=!$('model').value && usesFixedModels()?'再次生成前请选择模型。':'';
  status([message,modelHint].filter(Boolean).join(' '));
 }
@@ -418,7 +496,7 @@ async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data
   if(!doc)throw new Error('请先打开任务对应的文档。');
   target={documentId:doc.id,documentName:doc.name,documentPath:ps.documentPath(doc),
    documentWidth:doc.width,documentHeight:doc.height};
-  try{region=await restoreCapture(record.captureRef);}
+  try{region=await restoreCapture(record.captureRef,true);}
   catch(error){throw resultError('无法读取本机保存的原选区和蒙版，可保存原图后手动导入',error);}
   const {documentName,documentPath}=region.context;
   if(target.documentName!==documentName)throw new Error('原文档为「'+documentName+'」，当前是「'+target.documentName+'」。请切回原文档。');
@@ -442,7 +520,7 @@ async function candidateAction(data){const record=queue.jobs.find(j=>j.id===data
  let sourceFile, registration;
  const selection = region.context.originalBounds;
  try {
-   let referenceFile;
+   let referenceFile=region.sourceFile;
    if (selection && region.sourceImage?.startsWith('data:image/png;base64,')) {
      try {
        sourceFile = await folder.createFile('source-' + Date.now() + '.png', {overwrite: true});
@@ -474,41 +552,54 @@ async function readSelection() {
   const doc=app.activeDocument;
   if(!doc?.selection?.bounds)throw new Error('请先在 PS 用框选或套索圈出区域。');
   const {width:documentWidth,height:documentHeight}=doc;
-  const previousImageData=capture?.imageData?.imageData;
-  const nextCapture=await ps.captureSelection('copyMerged',false,false,{tight:true,padding:8});
-  const {bounds,maskData}=nextCapture;
-  const imageData=nextCapture.imageData.imageData;
-  const actualBounds=nextCapture.imageData.sourceBounds;
-  let image;
+  status('正在读取 PS 选区…');
+  let stage='读取 PS 选区和蒙版';
   try{
-    if(!imageData || imageData.width!==bounds.width || imageData.height!==bounds.height ||
-       (actualBounds && (actualBounds.left!==bounds.left || actualBounds.top!==bounds.top))){
-      throw new Error('选区包含空白边界，暂时无法准确对齐。请换用图片内部的选区。');
+    const next=await ps.captureSelection('copyMerged',false,false,{tight:true,padding:8,bandPixels:4*1024*1024});
+    const {bounds,imageData:result,...rest}=next;
+    const {imageData,sourceBounds,raster}=result;
+    const layout=raster||imageData;
+    const region={...rest,bounds,documentWidth,documentHeight};
+    let image;
+    try{
+      if(!layout || layout.width!==bounds.width || layout.height!==bounds.height ||
+         (sourceBounds && (sourceBounds.left!==bounds.left || sourceBounds.top!==bounds.top))){
+        throw new Error('选区包含空白边界，暂时无法准确对齐。请换用图片内部的选区。');
+      }
+      stage='读取选区像素';
+      const pixels=raster?raster.pixels:await imageData.getData({chunky:true});
+      stage='编码选区快照';
+      region.thumbnail=captureThumbnail(bounds.width,bounds.height,pixels,layout.components);
+      image=encodeCapture(bounds.width,bounds.height,pixels,layout.components);
+    }finally{
+      if(raster)raster.pixels=null;
+      imageData?.dispose();
     }
-    const pixels=await imageData.getData({chunky:true});
-    nextCapture.thumbnail=captureThumbnail(imageData.width,imageData.height,pixels,imageData.components);
-    image=encodeCapture(imageData.width,imageData.height,pixels,imageData.components);
+    stage='保存本机选区快照';
     if(queue && queue.jobs.find(job=>job.id===selectedJobId)?.state!=='draft')await newDraft();
     if(fs.getDataFolder){
-      const folder=await fs.getDataFolder();
-      const meta=await folder.createFile('selection.json',{overwrite:true});
-      const mask=await folder.createFile('selection-mask.bin',{overwrite:true});
-      const bytes=maskData.imageData;
-      await mask.write(bytes.buffer?bytes.buffer.slice(bytes.byteOffset||0,(bytes.byteOffset||0)+bytes.byteLength):bytes,{format:storage.formats.binary});
-      await meta.write(JSON.stringify({bounds,context:nextCapture.context,documentWidth,documentHeight,sourceImage:image,
-        mask:{width:maskData.width,height:maskData.height,components:1,sourceBounds:maskData.sourceBounds}}));
+      // Save large images once under their draft ID instead of duplicating them
+      // in the legacy selection cache and again when submitting the draft.
+      if(selectedJobId && (typeof image!=='string' || capture?.savedPngId===selectedJobId)){
+        // A replacement can overwrite the previous file before metadata is
+        // committed. Never let the previous in-memory crop reuse that file.
+        if(capture)delete capture.savedPngId;
+        await writeCapture(selectedJobId,region,image,references);
+        await saveThumbnail(selectedJobId,region.thumbnail);
+      }else await writeCapture('selection',region,image);
     }
+    capture=region;
+    sourceImage=image;
+    stage='显示选区预览';
+    $('preview').src=region.thumbnail;
+    show('preview-box',true);
+    status('');
+    syncInputs();
   }catch(error){
-    imageData?.dispose();
-    throw error;
+    const reason=/invalid (?:typed )?array length|invalid string length|array buffer allocation failed/i.test(error?.message)
+      ?'选区数据过大或可用内存不足，请缩小选区后重试。':error;
+    throw resultError(stage+'失败',reason);
   }
-  if(previousImageData!==imageData)previousImageData?.dispose();
-  capture={...nextCapture,documentWidth,documentHeight};
-  sourceImage=image;
-  $('preview').src=image;
-  show('preview-box',true);
-  status('');
-  syncInputs();
 }
 async function addFiles(files) {
   for (const file of files) {
@@ -533,12 +624,10 @@ async function init() {
   try { job = JSON.parse(localStorage.getItem('lk888-job') || 'null'); } catch (_) {}
   if (job && !job.imported && fs.getDataFolder) {
     try {
-      const folder = await fs.getDataFolder();
-      const meta = JSON.parse(await (await folder.getEntry('selection.json')).read());
-      const mask = await (await folder.getEntry('selection-mask.bin')).read({format:storage.formats.binary});
-      capture = {...meta,maskData:{...meta.mask,imageData:new Uint8Array(mask)}};
+      const meta=await restoreCapture('selection');
+      capture=meta;
       sourceImage=meta.sourceImage;
-      $('preview').src=sourceImage;
+      $('preview').src=meta.thumbnail||sourceImage;
       $('selection-size').textContent=meta.bounds.width+' × '+meta.bounds.height;
     } catch (_) {}
   }
@@ -595,7 +684,7 @@ async function init() {
     return;
    }
    if(data.type==='openJob'){withBusy(()=>openHistory(data.jobId));return;}
-   if(data.type==='deleteJob'){withBusy(async()=>{const record=queue.jobs.find(j=>j.id===data.jobId);queue.jobs=queue.jobs.filter(j=>j.id!==data.jobId);if(selectedJobId===data.jobId)selectedJobId=null;queue.save();if(record?.captureRef && /^(region|legacy)-/.test(record.captureRef)){const folder=await fs.getDataFolder();for(const ext of ['.json','.bin','.thumb'])try{await(await folder.getEntry(record.captureRef+ext)).delete();}catch(_){}}status('已删除本机历史记录。已提交的平台任务不会因此取消。');});return;}
+   if(data.type==='deleteJob'){withBusy(async()=>{const record=queue.jobs.find(j=>j.id===data.jobId);queue.jobs=queue.jobs.filter(j=>j.id!==data.jobId);if(selectedJobId===data.jobId)selectedJobId=null;queue.save();if(record?.captureRef && /^(region|legacy)-/.test(record.captureRef)){const folder=await fs.getDataFolder();for(const ext of ['.json','.bin','.thumb','.png'])try{await(await folder.getEntry(record.captureRef+ext)).delete();}catch(_){}}status('已删除本机历史记录。已提交的平台任务不会因此取消。');});return;}
    if(data.type==='dimensions'){const result=queue.jobs.find(j=>j.id===data.jobId)?.tasks.find(t=>t.id===data.taskId)?.results[data.index];if(result && (result.width!==data.width || result.height!==data.height)){result.width=data.width;result.height=data.height;localStorage.setItem('lk888-jobs',JSON.stringify(queue.jobs));}return;}
    if(data.type==='query'){const record=queue.jobs.find(j=>j.id===data.jobId);if(record)record.tasks.filter(t=>t.state==='running').forEach(t=>queue.query(record,t));return;}
    if(['import','save'].includes(data.type) && data.jobId===selectedJobId)withBusy(()=>candidateAction(data));
@@ -632,6 +721,7 @@ async function init() {
      }
      return;
     }
+    if(data.type==='readPngBlock')return sendPngBlock(inputView,data);
     if(data.type==='uploadsPrepared'){
       if(!uploadRequest || data.requestId!==uploadRequest.requestId)return;
       const pending=uploadRequest;uploadRequest=null;clearTimeout(pending.timer);

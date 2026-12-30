@@ -255,12 +255,14 @@ async function loadFile() {
  * @returns {string}
  */
 function arrayBufferToBase64(buffer) {
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i]);
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    // Each non-final block must contain whole Base64 triples.
+    const block = 3 * 4096;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += block) {
+        parts.push(btoa(String.fromCharCode.apply(null, bytes.subarray(i, i + block))));
     }
-    return btoa(binary);
+    return parts.join('');
 }
 
 /**

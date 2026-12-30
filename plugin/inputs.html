@@ -117,5 +117,63 @@ document.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropE
 document.addEventListener('paste',e=>{const files=e.clipboardData&&e.clipboardData.files;if(files&&files.length){e.preventDefault();add(files).catch(error=>notice.textContent=error.message||'读取截图失败。');}});
 document.getElementById('voice').onclick=()=>{text.focus();notice.textContent='按 Win+H 开启 Windows 语音输入，文字会直接输入到这里。';};
 files.onchange=e=>{add(e.target.files).catch(error=>notice.textContent=error.message||'读取文件失败。');e.target.value='';};text.oninput=()=>send({type:'prompt',value:text.value});
-window.addEventListener('message',async e=>{let data=e.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}if(!data)return;if(data.type==='shrinkHistory')return shrinkHistory(data);if(data.type==='prepareUploads'){try{if(!Number.isInteger(data.requestId) || !Array.isArray(data.images) || !data.images.length || data.images.length>6)throw new Error('图片压缩请求无效。');const images=[];for(let i=0;i<data.images.length;i++)images.push(await compressUpload(data.images[i],i===0?data.frame:null));send({type:'uploadsPrepared',requestId:data.requestId,images});}catch(error){send({type:'uploadsPrepared',requestId:data.requestId,error:error.message||'图片压缩失败，未提交生成。'});}return;}if(data.type==='state'){state=data;if(typeof data.prompt==='string'&&text.value!==data.prompt)text.value=data.prompt;render();}});render();send({type:'ready'});
+let pendingBlock=null;
+function readPngBlock(requestId,index,offset){
+ return new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{
+   pendingBlock=null;
+   reject(new Error('读取大图分块超时，未提交生成。'));
+  },15000);
+  pendingBlock={requestId,index,offset,resolve,timer};
+  send({type:'readPngBlock',requestId,index,offset});
+ });
+}
+async function receiveImage(requestId,source){
+ if(typeof source==='string')return source;
+ const {index,size}=source;
+ if(!Number.isInteger(index) || index<0 || !Number.isSafeInteger(size) || size<=0)
+  throw new Error('大图传输参数无效。');
+ const parts=[];
+ let offset=0;
+ while(offset<size){
+  const payload=await readPngBlock(requestId,index,offset);
+  const binary=atob(payload);
+  if(!binary.length || offset+binary.length>size)throw new Error('大图分块长度无效。');
+  const bytes=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+  parts.push(new Blob([bytes]));
+  offset+=bytes.length;
+ }
+ return new Blob(parts,{type:'image/png'});
+}
+async function prepareImages({requestId,images,frame}){
+ try{
+  if(!Number.isInteger(requestId) || !Array.isArray(images) || !images.length || images.length>6)
+   throw new Error('图片压缩请求无效。');
+  const uploads=[];
+  for(const part of frame?.context||[])part.data=await receiveImage(requestId,part.data);
+  for(let i=0;i<images.length;i++){
+   const source=await receiveImage(requestId,images[i]);
+   uploads.push(await compressUpload(source,i===0?frame:null));
+  }
+  send({type:'uploadsPrepared',requestId,images:uploads});
+ }catch(error){
+  send({type:'uploadsPrepared',requestId,error:error.message||'图片压缩失败，未提交生成。'});
+ }
+}
+window.addEventListener('message',async e=>{
+ let data=e.data;try{if(typeof data==='string')data=JSON.parse(data);}catch(_){return;}
+ if(!data)return;
+ if(data.type==='shrinkHistory')return shrinkHistory(data);
+ if(data.type==='pngBlock'){
+  const block=pendingBlock;
+  if(block && data.requestId===block.requestId && data.index===block.index && data.offset===block.offset){
+   clearTimeout(block.timer);
+   pendingBlock=null;
+   block.resolve(data.payload);
+  }
+  return;
+ }
+ if(data.type==='prepareUploads')return prepareImages(data);
+ if(data.type==='state'){state=data;if(typeof data.prompt==='string'&&text.value!==data.prompt)text.value=data.prompt;render();}});render();send({type:'ready'});
 </script></body></html>

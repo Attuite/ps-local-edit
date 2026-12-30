@@ -12,12 +12,17 @@ function imageBytes(source) {
  return payload.length/4*3-padding;
 }
 
-function loadImage(source) {
- return new Promise((resolve,reject)=>{const node=new Image();node.onload=()=>resolve(node);node.onerror=()=>reject(new Error('图片读取失败，未提交生成。'));node.src=source;});
+async function loadImage(source) {
+ const url=typeof source==='string'?source:URL.createObjectURL(source);
+ try{
+  return await new Promise((resolve,reject)=>{const node=new Image();node.onload=()=>resolve(node);node.onerror=()=>reject(new Error('图片读取失败，未提交生成。'));node.src=url;});
+ }finally{
+  if(typeof source!=='string')URL.revokeObjectURL(url);
+ }
 }
 
 async function compressUpload(source, frame) {
- const bytes=imageBytes(source);
+ const bytes=typeof source==='string'?imageBytes(source):source.size;
  if(!frame && bytes<=MAX_UPLOAD_BYTES)return {data:source};
  const image=await loadImage(source);
  const canvas=document.createElement('canvas');
